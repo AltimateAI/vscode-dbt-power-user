@@ -112,19 +112,29 @@ function isInside(path: string, directory: string): boolean {
   return rest !== "" && !/^\.\.(?:[\\/]|$)/.test(rest) && !isAbsolute(rest);
 }
 
+/** `value` with either separator as `/`, no trailing separator, and case
+ * folded on Windows and macOS, whose default filesystems ignore it. */
+function comparablePath(value: string): string {
+  const normalized = value.replace(/[\\/]+/g, "/");
+  const trimmed =
+    normalized.length > 1 && normalized.endsWith("/")
+      ? normalized.slice(0, -1)
+      : normalized;
+  return process.platform === "win32" || process.platform === "darwin"
+    ? trimmed.toLowerCase()
+    : trimmed;
+}
+
 /**
- * Whether `path` is `folder` or inside it. Case is folded on Windows and
- * macOS, whose default filesystems ignore it, as dbt-integration does when it
- * scopes an environment change to a folder's projects.
+ * Whether `path` is `folder` or inside it, on a separator boundary. Compared
+ * as dbt-integration compares a project root with the folder an environment
+ * change is for, so both restart the same projects.
  */
 export function isInFolder(path: string, folder: string): boolean {
-  const fold = (value: string) =>
-    process.platform === "win32" || process.platform === "darwin"
-      ? value.toLowerCase()
-      : value;
+  const root = comparablePath(path);
+  const scope = comparablePath(folder);
   return (
-    relative(fold(folder), fold(path)) === "" ||
-    isInside(fold(path), fold(folder))
+    root === scope || root.startsWith(scope.endsWith("/") ? scope : `${scope}/`)
   );
 }
 

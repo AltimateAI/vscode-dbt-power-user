@@ -360,14 +360,16 @@ describe("isInFolder", () => {
     );
   });
 
-  // path.relative on Windows ignores case whatever process.platform says.
-  (platform === "win32" ? it.skip : it)(
-    "keeps case on Linux, where it names different directories",
-    () => {
-      onPlatform("linux");
-      expect(isInFolder(path.join(folder.toUpperCase(), "proj"), folder)).toBe(
-        false,
-      );
-    },
-  );
+  it("keeps case on Linux, where it names different directories", () => {
+    onPlatform("linux");
+    expect(isInFolder(path.join(folder.toUpperCase(), "proj"), folder)).toBe(
+      false,
+    );
+  });
+
+  it("takes either separator and a trailing one, as dbt-integration does", () => {
+    expect(isInFolder(`${folder}/proj`, `${folder}\\`)).toBe(true);
+    expect(isInFolder(`${folder}\\proj`, `${folder}/`)).toBe(true);
+    expect(isInFolder(`${folder}b\\proj`, folder)).toBe(false);
+  });
 });
