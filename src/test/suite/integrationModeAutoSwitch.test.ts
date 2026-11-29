@@ -3331,7 +3331,10 @@ describe("the safe switch to dbt Fusion", () => {
             "dbtIntegrationDbtCoreRecordError",
             expect.anything(),
           );
-          expect(statSync(recordFile).mtimeMs).toBe(old.getTime());
+          // Not written over: a write would stamp it with the time now.
+          expect(statSync(recordFile).mtimeMs).toBeLessThan(
+            Date.now() - 60 * 60 * 1000,
+          );
         },
       );
 
