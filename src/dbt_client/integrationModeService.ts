@@ -29,6 +29,7 @@ import {
   dbtCoreManifestWrittenAt,
   dbtCoreRecordFile,
   readDbtCoreRecord,
+  readDbtCoreRecordToWrite,
   writeDbtCoreRecord,
 } from "./dbtCoreEvidence";
 import { PROJECT_EXCLUDE_PATTERN } from "./dbtWorkspaceFolder";
@@ -886,9 +887,10 @@ export class IntegrationModeService {
 
   /**
    * Writes the record in the user's home, which every VS Code build and
-   * profile of this user reads. A failure (no home, a read-only one) is
-   * counted once and not tried again in this window: the globalState record
-   * still holds this build and profile, as before.
+   * profile of this user reads. A failure (no home, a read-only one, a record
+   * that is there but can't be read) is counted once and not tried again in
+   * this window: the globalState record still holds this build and profile,
+   * as before.
    */
   private async recordInHome(
     now: number,
@@ -899,7 +901,7 @@ export class IntegrationModeService {
     }
     try {
       const file = this.recordFile();
-      if (!writtenLately(readDbtCoreRecord(file))) {
+      if (!writtenLately(readDbtCoreRecordToWrite(file))) {
         await writeDbtCoreRecord(file, now);
       }
     } catch (error) {

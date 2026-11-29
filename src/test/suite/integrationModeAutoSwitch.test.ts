@@ -12,10 +12,12 @@ import {
 } from "@jest/globals";
 import { execFileSync } from "child_process";
 import {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   utimesSync,
   writeFileSync,
 } from "fs";
@@ -3014,6 +3016,23 @@ describe("the safe switch to dbt Fusion", () => {
         });
       });
 
+      it("holds when the strings before its dbt_version have escapes", async () => {
+        manifest(
+          "",
+          0,
+          String.raw`{"metadata": {"dbt_schema_version": "https:\/\/schemas.getdbt.com\/dbt\/manifest\/v12.json", "note": "a \"quoted\" word", "dbt_version": "1.11.15"}, "nodes": {}}`,
+        );
+        const { svc, telemetry } = shipped({ trial: "never" });
+        await svc.resolve(
+          new FakeMemento() as never,
+          new FakeMemento() as never,
+        );
+        expect(held(telemetry)).toMatchObject({
+          reason: "dbtCoreRecent",
+          dbtCoreEvidence: "manifest",
+        });
+      });
+
       it("lets one older than 7 days go to the trial", async () => {
         manifest("1.12.6", 8 * DAY);
         const { svc, telemetry, runTrial } = shipped({ trial: "never" });
@@ -3044,6 +3063,14 @@ describe("the safe switch to dbt Fusion", () => {
         [
           "with dbt_version only in a nested value",
           '{"metadata": {"env": {"dbt_version": "1.12.6"}}, "nodes": {}}',
+        ],
+        [
+          "with a garbled value before its dbt_version",
+          '{"metadata":{garbled,"dbt_version":"1.12.6"},"nodes":{}}',
+        ],
+        [
+          "with a value that isn't a string before its dbt_version",
+          '{"metadata": {"n": 1, "dbt_version": "1.12.6"}}',
         ],
         [
           "with metadata after other keys",
@@ -3091,6 +3118,10 @@ describe("the safe switch to dbt Fusion", () => {
     });
 
     describe("from the record in the user's home", () => {
+      // A file mode can't keep its owner from reading it on Windows, or root.
+      const unreadable =
+        process.platform === "win32" || process.getuid?.() === 0 ? it.skip : it;
+
       it("holds when another VS Code build or profile recorded dbt Core there", async () => {
         const recordFile = freshRecordFile();
         homeRecord(recordFile, Date.now() - DAY);
@@ -3188,6 +3219,17 @@ describe("the safe switch to dbt Fusion", () => {
         expect(held(telemetry)).toMatchObject({ reason: "fusionTrial" });
       });
 
+      unreadable("goes on as without one when it can't be read", async () => {
+        const recordFile = freshRecordFile();
+        homeRecord(recordFile, Date.now() - DAY);
+        chmodSync(recordFile, 0o222);
+        const { svc, telemetry } = shipped({ recordFile, trial: "never" });
+        await expect(
+          svc.resolve(new FakeMemento() as never, new FakeMemento() as never),
+        ).resolves.toBe("core");
+        expect(held(telemetry)).toMatchObject({ reason: "fusionTrial" });
+      });
+
       it("is written by a dbt Core window and holds a window of another build or profile", async () => {
         const recordFile = freshRecordFile();
         const core = shipped({ recordFile });
@@ -3266,6 +3308,32 @@ describe("the safe switch to dbt Fusion", () => {
           rmSync(blocked, { recursive: true, force: true });
         }
       });
+
+      unreadable(
+        "counts a record it can't read once, leaves it as it is, and still records in globalState",
+        async () => {
+          const recordFile = freshRecordFile();
+          homeRecord(recordFile, Date.now() - 2 * 60 * 60 * 1000);
+          const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+          utimesSync(recordFile, old, old);
+          chmodSync(recordFile, 0o222);
+          const globalState = new FakeMemento();
+          const { svc, telemetry } = shipped({ recordFile });
+          await svc.resolve(new FakeMemento() as never, globalState as never);
+
+          await expect(svc.dbtCoreWorked()).resolves.toBeUndefined();
+          expect(typeof globalState.get(DBT_CORE_WORKED_KEY)).toBe("number");
+          await globalState.update(DBT_CORE_WORKED_KEY, undefined);
+          await svc.dbtCoreWorked();
+          expect(typeof globalState.get(DBT_CORE_WORKED_KEY)).toBe("number");
+          expect(telemetry.sendTelemetryError).toHaveBeenCalledTimes(1);
+          expect(telemetry.sendTelemetryError).toHaveBeenCalledWith(
+            "dbtIntegrationDbtCoreRecordError",
+            expect.anything(),
+          );
+          expect(statSync(recordFile).mtimeMs).toBe(old.getTime());
+        },
+      );
 
       it("still records in globalState when there is no home", async () => {
         const globalState = new FakeMemento();

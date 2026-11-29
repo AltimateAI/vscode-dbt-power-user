@@ -28,23 +28,37 @@ const RECORD_MAX_BYTES = 256;
  * pipes in the file system, and no such flag.
  */
 const OPEN_FLAGS = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0);
+/** A JSON string, escapes included. */
+const JSON_STRING = String.raw`"(?:[^"\\\u0000-\u001f]|\\.)*"`;
 /**
  * `{"metadata": {"dbt_schema_version": "…", "dbt_version": "1.12.6", …`, as
  * dbt Core 1.5 to 1.12 write it; dbt Fusion writes its 2.x version the same
- * way. Only a whole `dbt_version` before any nested object counts: the
- * metadata's own.
+ * way. Only string values may come before the metadata's `dbt_version`, so a
+ * nested or garbled value before it doesn't count.
  */
-const MANIFEST_DBT_MAJOR =
-  /^\s*\{\s*"metadata"\s*:\s*\{[^{}]*?"dbt_version"\s*:\s*"(\d+)\.[^"\\]*"/;
+const MANIFEST_DBT_MAJOR = new RegExp(
+  String.raw`^\s*\{\s*"metadata"\s*:\s*\{\s*` +
+    String.raw`(?:${JSON_STRING}\s*:\s*${JSON_STRING}\s*,\s*)*` +
+    String.raw`"dbt_version"\s*:\s*"(\d+)\.[^"\\]*"`,
+);
 
-/** The first `bytes` of a regular file, its size and mtime; undefined when it can't be read. */
-function readHead(
-  file: string,
-  bytes: number,
-): { text: string; size: number; mtimeMs: number } | undefined {
-  let fd: number | undefined;
+type Head = { text: string; size: number; mtimeMs: number };
+
+/**
+ * The first `bytes` of a regular file, its size and mtime. Undefined when there
+ * is no file there, or it isn't a regular file; throws when it can't be read.
+ */
+function headOf(file: string, bytes: number): Head | undefined {
+  let fd: number;
   try {
     fd = openSync(file, OPEN_FLAGS);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return undefined;
+    }
+    throw error;
+  }
+  try {
     const stats = fstatSync(fd);
     if (!stats.isFile()) {
       return undefined;
@@ -56,16 +70,21 @@ function readHead(
       size: stats.size,
       mtimeMs: stats.mtimeMs,
     };
+  } finally {
+    try {
+      closeSync(fd);
+    } catch {
+      // Nothing to do: the file was only read.
+    }
+  }
+}
+
+/** As `headOf`, but undefined when the file can't be read either. */
+function readHead(file: string, bytes: number): Head | undefined {
+  try {
+    return headOf(file, bytes);
   } catch {
     return undefined;
-  } finally {
-    if (fd !== undefined) {
-      try {
-        closeSync(fd);
-      } catch {
-        // Nothing to do: the file was only read.
-      }
-    }
   }
 }
 
@@ -86,10 +105,9 @@ export function dbtCoreManifestWrittenAt(
     : undefined;
 }
 
-/** The time in a record file; undefined when it is missing, unreadable or not a record. */
-export function readDbtCoreRecord(file: string): number | undefined {
-  const head = readHead(file, RECORD_MAX_BYTES);
-  if (!head || head.size > RECORD_MAX_BYTES) {
+/** The time a record holds; undefined when it isn't a record. */
+function recordTime(head: Head): number | undefined {
+  if (head.size > RECORD_MAX_BYTES) {
     return undefined;
   }
   try {
@@ -102,6 +120,22 @@ export function readDbtCoreRecord(file: string): number | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** The time in a record file; undefined when it is missing, unreadable or not a record. */
+export function readDbtCoreRecord(file: string): number | undefined {
+  const head = readHead(file, RECORD_MAX_BYTES);
+  return head && recordTime(head);
+}
+
+/**
+ * The time in a record file, for the window about to write it: undefined when
+ * there is no record, and throws when the file is there but can't be read, as
+ * writing it would then do nothing for the windows reading it.
+ */
+export function readDbtCoreRecordToWrite(file: string): number | undefined {
+  const head = headOf(file, RECORD_MAX_BYTES);
+  return head && recordTime(head);
 }
 
 /** Writes a record file, creating its folder; rejects when either fails. */
