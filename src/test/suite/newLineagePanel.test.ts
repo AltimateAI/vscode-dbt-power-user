@@ -29,6 +29,7 @@ describe("NewLineagePanel", () => {
     // Create a minimal instance by bypassing the constructor DI.
     // We only need the methods under test and the _panel webview stub.
     panel = Object.create(NewLineagePanel.prototype);
+    (panel as any).servedNeighbours = new Map();
 
     // Stub the internal webview panel so postMessage is captured.
     (panel as any)._panel = {
@@ -370,6 +371,7 @@ describe("NewLineagePanel — source YAML rooting", () => {
 
   beforeEach(() => {
     panel = Object.create(NewLineagePanel.prototype);
+    (panel as any).servedNeighbours = new Map();
     (panel as any)._panel = { webview: { postMessage: jest.fn() } };
     (panel as any).altimate = { enabled: jest.fn().mockReturnValue(false) };
     (panel as any).validationProvider = {
@@ -803,6 +805,7 @@ describe("NewLineagePanel — lineage telemetry", () => {
     // The constructor's field initializers, which Object.create skips.
     Object.assign(panel as any, {
       reportedCardKinds: new Set<string>(),
+      servedNeighbours: new Map(),
       setupToastShown: false,
       dbtProjectContainer: { getProjects: () => [] },
       reportedErrorKinds: new Set<string>(),
@@ -1041,6 +1044,7 @@ describe("NewLineagePanel — stale-graph banner", () => {
     panel = Object.create(NewLineagePanel.prototype);
     Object.assign(panel as any, {
       reportedCardKinds: new Set<string>(),
+      servedNeighbours: new Map(),
       setupToastShown: false,
       dbtProjectContainer: { getProjects: () => [] },
       reportedErrorKinds: new Set<string>(),
@@ -1579,6 +1583,7 @@ describe("NewLineagePanel — state card", () => {
     panel = Object.create(NewLineagePanel.prototype);
     Object.assign(panel as any, {
       reportedCardKinds: new Set<string>(),
+      servedNeighbours: new Map(),
       reportedErrorKinds: new Set<string>(),
       setupToastShown: false,
       rebuildInProgress: false,
@@ -2053,6 +2058,7 @@ describe("NewLineagePanel — partial-graph notice", () => {
     panel = Object.create(NewLineagePanel.prototype);
     Object.assign(panel as any, {
       reportedCardKinds: new Set<string>(),
+      servedNeighbours: new Map(),
       reportedErrorKinds: new Set<string>(),
       setupToastShown: false,
       dbtProjectContainer: { getProjects: () => [] },
@@ -2188,6 +2194,115 @@ describe("NewLineagePanel — partial-graph notice", () => {
     expect(lastRender().redraw).toBeUndefined();
     panel.eventMapChanged(new Map());
     expect(lastRender().redraw).toBeUndefined();
+  });
+
+  describe("a new manifest that moves the edges of a drawn node", () => {
+    // The project's refs: each node's parents. A neighbours answer lists each
+    // table with the counts its node shows on the canvas.
+    let parents: Record<string, string[]>;
+    const children = (key: string) =>
+      Object.keys(parents).filter((child) => parents[child].includes(key));
+    const table = (key: string) => ({
+      table: key,
+      upstreamCount: (parents[key] ?? []).length,
+      downstreamCount: children(key).length,
+    });
+    // The canvas asks for a node's neighbours, as the graph does when it draws
+    // or expands one.
+    const ask = (command: "upstreamTables" | "downstreamTables", key: string) =>
+      panel.handleCommand({
+        command,
+        args: { id: key, params: { table: key } },
+      });
+    const reparse = () => {
+      event = manifest(["stg_orders", "orders", "customers", "payments"]);
+      panel.eventMapChanged(new Map());
+    };
+
+    beforeEach(async () => {
+      parents = {
+        "seed.p.raw_orders": [],
+        "model.p.stg_customers": [],
+        "model.p.stg_orders": ["seed.p.raw_orders"],
+        "model.p.customers": ["model.p.stg_customers", "model.p.stg_orders"],
+        "model.p.orders": ["model.p.stg_orders"],
+      };
+      Object.assign((panel as any).dbtLineageService, {
+        getUpstreamTables: ({ table: key }: { table: string }) => ({
+          tables: (parents[key] ?? []).map(table),
+        }),
+        getDownstreamTables: ({ table: key }: { table: string }) => ({
+          tables: children(key).map(table),
+        }),
+      });
+      (panel as any).terminal = { debug: jest.fn() };
+      jest
+        .spyOn(panel as any, "changedActiveColorTheme")
+        .mockImplementation(() => {});
+      // stg_orders is drawn with its neighbours: raw_orders, customers, orders.
+      reparse();
+      await ask("upstreamTables", "model.p.stg_orders");
+      await ask("downstreamTables", "model.p.stg_orders");
+    });
+
+    it("redraws when a clean parse moves a drawn model's ref, then draws the new canvas as is", async () => {
+      // orders.sql now reads stg_customers instead of stg_orders.
+      parents["model.p.orders"] = ["model.p.stg_customers"];
+      reparse();
+      expect(lastRender().redraw).toBe(true);
+      expect(lastRender().node).toEqual({ table: "model.p.stg_orders" });
+
+      // The remounted graph asks for its graph and its neighbours again.
+      panel.init();
+      expect(lastRender().redraw).toBeUndefined();
+      await ask("upstreamTables", "model.p.stg_orders");
+      await ask("downstreamTables", "model.p.stg_orders");
+      reparse();
+      expect(lastRender().redraw).toBeUndefined();
+    });
+
+    it("redraws when a drawn neighbour's count changes", () => {
+      // A new model reads customers, which is drawn with no children.
+      parents["model.p.payments"] = ["model.p.customers"];
+      reparse();
+      expect(lastRender().redraw).toBe(true);
+    });
+
+    it("keeps the canvas when the served neighbours are as they were", () => {
+      reparse();
+      expect(lastRender().redraw).toBeUndefined();
+      // A ref change away from the drawn nodes keeps it too.
+      parents["model.p.payments"] = ["model.p.stg_customers"];
+      reparse();
+      expect(lastRender().redraw).toBeUndefined();
+    });
+
+    it("forgets the neighbours it served when the graph asks for a new canvas", async () => {
+      // The graph's Reset clears its canvas and asks again.
+      panel.init();
+      parents["model.p.orders"] = ["model.p.stg_customers"];
+      reparse();
+      expect(lastRender().redraw).toBeUndefined();
+
+      // So does a view that is closed and opened again.
+      await ask("downstreamTables", "model.p.stg_orders");
+      (panel as any).forgetDrawnGraph();
+      parents["model.p.orders"] = ["model.p.stg_orders"];
+      reparse();
+      expect(lastRender().redraw).toBeUndefined();
+    });
+
+    it("leaves a starting node off the canvas to the webview, which draws it on a new one", () => {
+      activate("payments.sql");
+      parents["model.p.orders"] = ["model.p.stg_customers"];
+      reparse();
+      expect(lastRender().node).toEqual({ table: "model.p.payments" });
+      expect(lastRender().redraw).toBeUndefined();
+      // That canvas was served nothing yet: stg_orders' change is no reason to redraw it.
+      parents["model.p.orders"] = ["model.p.stg_orders"];
+      reparse();
+      expect(lastRender().redraw).toBeUndefined();
+    });
   });
 
   it("says the active model is missing because its own file failed to parse", () => {

@@ -82,6 +82,21 @@ const AGE_REFRESH_MS = 60 * 1000;
 // The notice over a drawn graph: out of date, or drawn from a partial manifest.
 type LineageBanner = StaleGraphBanner | PartialGraphBanner;
 
+type NeighbourCommand = "upstreamTables" | "downstreamTables";
+
+// What the canvas draws of a neighbours answer: each table with the counts its
+// node shows. A node the manifest no longer has answers no tables.
+const servedTablesKey = (body: {
+  tables?: { table: string; upstreamCount: number; downstreamCount: number }[];
+}): string =>
+  JSON.stringify(
+    body.tables?.map(({ table, upstreamCount, downstreamCount }) => [
+      table,
+      upstreamCount,
+      downstreamCount,
+    ]) ?? null,
+  );
+
 // The banner's "Try again" runs this; the button is hidden while it isn't
 // registered.
 export const REPARSE_PROJECT_COMMAND = "dbtPowerUser.reparseProject";
@@ -140,6 +155,14 @@ export class NewLineagePanel
   // The files missing from the manifest the webview's canvas was last drawn
   // from (partialGraphKey), or undefined before a graph is drawn on it.
   private canvasPartialKey: string | undefined;
+  // The neighbours the panel served the webview's canvas (upstreamTables and
+  // downstreamTables), each as the manifest had them, by command and table.
+  // The canvas draws them and keeps them while the starting node is on it, so
+  // a manifest that changes any of them must be drawn afresh.
+  private servedNeighbours = new Map<
+    string,
+    { command: NeighbourCommand; table: string; ids: string[]; served: string }
+  >();
   // The project and manifest event the drawn graph came from. The banner
   // follows them, not the active editor, which can close or move to a file
   // outside the project while the graph stays drawn.
@@ -247,6 +270,36 @@ export class NewLineagePanel
     return resolved;
   }
 
+  private neighbours(command: NeighbourCommand, table: string) {
+    return command === "upstreamTables"
+      ? this.dbtLineageService.getUpstreamTables({ table })
+      : this.dbtLineageService.getDownstreamTables({ table });
+  }
+
+  // Whether the current manifest gives a different answer for any neighbours
+  // the canvas was served. A failed read redraws nothing.
+  private servedNeighboursChanged(): boolean {
+    return (
+      this.safely(() =>
+        [...this.servedNeighbours.values()].some(
+          ({ command, table, served }) =>
+            servedTablesKey(this.neighbours(command, table)) !== served,
+        ),
+      ) === true
+    );
+  }
+
+  // Whether the canvas the neighbours were served to has this node: the
+  // webview keeps that canvas for a node on it and draws a new one otherwise.
+  private onServedCanvas(table: string | undefined): boolean {
+    if (table === undefined) {
+      return true;
+    }
+    return [...this.servedNeighbours.values()].some(
+      ({ table: asked, ids }) => asked === table || ids.includes(table),
+    );
+  }
+
   private forgetDrawnGraph() {
     clearTimeout(this.diagnosticsTimer);
     this.diagnosticsTimer = undefined;
@@ -257,12 +310,14 @@ export class NewLineagePanel
     this.drawnFrom = undefined;
     this.postedBanner = undefined;
     this.canvasPartialKey = undefined;
+    this.servedNeighbours.clear();
   }
 
   protected onWebviewReady() {
     super.onWebviewReady();
     // A webview that (re)loads starts with an empty canvas.
     this.canvasPartialKey = undefined;
+    this.servedNeighbours.clear();
     this.renderStartingNode();
     this.checkReparseAvailable();
   }
@@ -395,6 +450,9 @@ export class NewLineagePanel
 
   init() {
     this.terminal.debug("newLineagePanel:init", "init", this._panel);
+    // The graph asks for its graph on an empty canvas: on load, after a
+    // redraw and after its Reset.
+    this.servedNeighbours.clear();
     this.changedActiveColorTheme();
     this.renderStartingNode();
   }
@@ -424,12 +482,24 @@ export class NewLineagePanel
     const partialKey = this.graphDrawn
       ? partialGraphKey(this.drawnFrom?.event?.partialManifest)
       : undefined;
+    // A starting node that isn't on the canvas gets a new one, which asks for
+    // its neighbours again.
+    if (!this.onServedCanvas(startingNode?.node?.table)) {
+      this.servedNeighbours.clear();
+    }
+    // One that is must also be drawn afresh when the manifest changes a
+    // neighbour the canvas was served: a clean parse that moves a drawn
+    // model's refs leaves its old edges drawn.
     const redraw =
-      partialKey !== undefined &&
-      this.canvasPartialKey !== undefined &&
-      partialKey !== this.canvasPartialKey;
+      (partialKey !== undefined &&
+        this.canvasPartialKey !== undefined &&
+        partialKey !== this.canvasPartialKey) ||
+      (this.graphDrawn && this.servedNeighboursChanged());
     if (partialKey !== undefined) {
       this.canvasPartialKey = partialKey;
+    }
+    if (redraw) {
+      this.servedNeighbours.clear();
     }
     this._panel.webview.postMessage({
       command: "render",
@@ -502,17 +572,14 @@ export class NewLineagePanel
       await this.runLineageAction(args.action, args.params);
       return;
     }
-    if (command === "upstreamTables") {
-      const body = this.dbtLineageService.getUpstreamTables(params);
-      this._panel?.webview.postMessage({
-        command: "response",
-        args: { id, syncRequestId, body, status: true },
+    if (command === "upstreamTables" || command === "downstreamTables") {
+      const body = this.neighbours(command, params.table);
+      this.servedNeighbours.set(`${command}:${params.table}`, {
+        command,
+        table: params.table,
+        ids: body.tables?.map(({ table }) => table) ?? [],
+        served: servedTablesKey(body),
       });
-      return;
-    }
-
-    if (command === "downstreamTables") {
-      const body = this.dbtLineageService.getDownstreamTables(params);
       this._panel?.webview.postMessage({
         command: "response",
         args: { id, syncRequestId, body, status: true },
