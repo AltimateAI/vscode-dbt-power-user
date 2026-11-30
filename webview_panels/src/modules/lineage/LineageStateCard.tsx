@@ -24,7 +24,21 @@ const LineageStateCard = ({ card }: { card: LineageCard }): JSX.Element => {
           <i className={`codicon codicon-${card.severity} ${styles.icon}`} />
           <h2 className={styles.title}>{card.title}</h2>
         </header>
+        {card.checked ? (
+          <p className={styles.checked} role="status">
+            <i className="codicon codicon-history" />
+            {card.checked}
+          </p>
+        ) : null}
         <p className={styles.detail}>{card.detail}</p>
+        {card.bullets?.length ? (
+          <ul className={styles.bullets}>
+            {card.bullets.map((bullet) => (
+              <li key={bullet}>{bullet}</li>
+            ))}
+          </ul>
+        ) : null}
+        {card.note ? <p className={styles.detail}>{card.note}</p> : null}
         <DbtMessageBlock message={card.dbtMessage} />
         <div className={chipStyles.actions}>
           {card.actions.map((action, index) => (

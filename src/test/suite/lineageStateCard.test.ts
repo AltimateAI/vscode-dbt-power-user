@@ -1,6 +1,7 @@
 import { describe, expect, it } from "@jest/globals";
 import * as path from "path";
 import {
+  checkedAgainLine,
   ENV_VAR_DOCS_URL,
   lineageCard,
   LineageCardInput,
@@ -218,6 +219,43 @@ describe("lineageCard", () => {
     expect(plain.title).toBe("The environment variable SCHEMA isn't set");
     expect(plain.detail).toContain("Your project reads it with env_var()");
     expect(plain.actions[0].id).toBe("openEnvVarDocs");
+  });
+
+  it("lists where Power User reads variables, with Try again after the fix", () => {
+    const result = card("Env var required but not provided: 'SCHEMA'");
+    expect(result.bullets).toEqual([
+      "a .env file (python.envFile, read through the Python extension)",
+      "the terminal.integrated.env settings",
+      "the environment VS Code was started with",
+    ]);
+    expect(result.note).toBe(
+      "Set it in one of these, then try again. A variable you export in a terminal doesn't reach dbt until you restart VS Code.",
+    );
+    expect(result.actions.map((action) => action.id)).toEqual([
+      "openEnvVarDocs",
+      "tryAgain",
+    ]);
+  });
+
+  it("gives no other card the list", () => {
+    const result = card("Runtime Error\n  Could not find profile named 'x'");
+    expect(result.bullets).toBeUndefined();
+    expect(result.note).toBeUndefined();
+  });
+
+  it("says when Try again ended on the same error", () => {
+    const at = new Date(2026, 10, 30, 9, 5);
+    expect(
+      card("Env var required but not provided: 'SCHEMA'", {
+        checkedAgainAt: at,
+      }).checked,
+    ).toBe(checkedAgainLine(at));
+    expect(checkedAgainLine(at)).toMatch(
+      /^Checked again at 0?9:05( AM)?: still the same error$/,
+    );
+    expect(card("Env var required but not provided: 'SCHEMA'").checked).toBe(
+      undefined,
+    );
   });
 
   it("links the env var docs with UTM", () => {

@@ -1949,6 +1949,80 @@ describe("NewLineagePanel — state card", () => {
       expect(commands.executeCommand).not.toHaveBeenCalled();
     });
 
+    describe("a Try again that ends", () => {
+      const ENV_VAR = "Env var required but not provided: 'SCHEMA'";
+      // The re-parse leaves `after` standing.
+      const tryAgain = async (after: typeof blocking) => {
+        (commands.executeCommand as jest.Mock).mockImplementationOnce(
+          async () => {
+            blocking = after;
+          },
+        );
+        await press("tryAgain");
+      };
+      const lastCard = () => {
+        const all = renders();
+        return all[all.length - 1]?.args.lineageCard;
+      };
+
+      beforeEach(() => {
+        blocking = { message: ENV_VAR, category: "project-config" };
+        (panel as any).renderStartingNode();
+      });
+
+      it("on the error it started on draws the card again, saying so", async () => {
+        await tryAgain({ message: ENV_VAR, category: "project-config" });
+        expect(renders()).toHaveLength(2);
+        expect(lastCard().checked).toMatch(
+          /^Checked again at .+: still the same error$/,
+        );
+        expect(lastCard().kind).toBe("env-var");
+      });
+
+      it("on another error leaves that error's card without the line", async () => {
+        await tryAgain({ message: PROFILE, category: "project-config" });
+        // The diagnostics change draws the new card.
+        (panel as any).renderStartingNode();
+        expect(lastCard().kind).toBe("profile-not-found");
+        expect(lastCard().checked).toBeUndefined();
+      });
+
+      it("with no error draws nothing itself", async () => {
+        await tryAgain(undefined);
+        expect(renders()).toHaveLength(1);
+      });
+
+      it("on the same error says it only until another error shows", async () => {
+        await tryAgain({ message: ENV_VAR, category: "project-config" });
+        blocking = { message: PROFILE, category: "project-config" };
+        (panel as any).renderStartingNode();
+        blocking = { message: ENV_VAR, category: "project-config" };
+        (panel as any).renderStartingNode();
+        expect(lastCard().checked).toBeUndefined();
+      });
+
+      it("on the same error says it only until a graph is drawn", async () => {
+        await tryAgain({ message: ENV_VAR, category: "project-config" });
+        (panel as any).getStartingNode = () => ({ node: {}, aiEnabled: false });
+        (panel as any).getStaleGraphBanner = () => undefined;
+        (panel as any).reportLineageRendered = () => {};
+        (panel as any).renderStartingNode();
+        delete (panel as any).getStartingNode;
+        (panel as any).renderStartingNode();
+        expect(lastCard().checked).toBeUndefined();
+      });
+
+      it("from the banner over a graph draws nothing", async () => {
+        (panel as any).noGraphShown = false;
+        (panel as any).graphDrawn = true;
+        await (panel as any).handleCommand({
+          command: "lineageBannerAction",
+          args: { action: "tryAgain" },
+        });
+        expect(renders()).toHaveLength(1);
+      });
+    });
+
     it("re-parses the card's project on Try again", async () => {
       await press("tryAgain");
       expect(commands.executeCommand).toHaveBeenCalledWith(

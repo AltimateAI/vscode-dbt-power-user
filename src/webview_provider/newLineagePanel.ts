@@ -128,6 +128,9 @@ export class NewLineagePanel
   private graphDrawn = false;
   private postedBanner: string | undefined;
   private reparseAvailable = false;
+  // The error the last Try again ended on, when it was the one it started on,
+  // and when it ended. A card for that error says it was checked again.
+  private checkedAgain: { message: string; at: Date } | undefined;
   // The project and manifest event the drawn graph came from. The banner
   // follows them, not the active editor, which can close or move to a file
   // outside the project while the graph stays drawn.
@@ -390,6 +393,9 @@ export class NewLineagePanel
     const startingNode = this.getStartingNode(resolvedSource);
     this.graphDrawn = startingNode?.node !== undefined;
     this.noGraphShown = !this.graphDrawn;
+    if (this.graphDrawn) {
+      this.checkedAgain = undefined;
+    }
     const project = this.queryManifestService.getProject();
     this.drawnFrom =
       this.graphDrawn && project
@@ -1084,6 +1090,9 @@ export class NewLineagePanel
     blocking: { message: string; category: string },
     project?: DBTProject,
   ): LineageCard {
+    if (this.checkedAgain?.message !== blocking.message) {
+      this.checkedAgain = undefined;
+    }
     return lineageCard({
       message: blocking.message,
       projectName: this.safely(() =>
@@ -1092,6 +1101,7 @@ export class NewLineagePanel
       pythonPath: this.safely(() => project?.getPythonPath()),
       profilesPath: this.safely(() => this.profilesPath(project)),
       canReparse: this.reparseAvailable,
+      checkedAgainAt: this.checkedAgain?.at,
     });
   }
 
@@ -1273,12 +1283,15 @@ export class NewLineagePanel
         case "showProblems":
           await commands.executeCommand("workbench.action.problems.focus");
           return;
-        case "tryAgain":
+        case "tryAgain": {
+          const before = this.findBlockingDiagnostic()?.message;
           await commands.executeCommand(
             REPARSE_PROJECT_COMMAND,
             project?.projectRoot,
           );
+          this.noteCheckedAgain(before);
           return;
+        }
         case "revealFile":
           await commands.executeCommand(
             "revealInExplorer",
@@ -1331,6 +1344,20 @@ export class NewLineagePanel
           "Could not run the lineage action: " + (error as Error).message,
         ),
       );
+    }
+  }
+
+  // A Try again that ends on the error it started on redraws the card, which
+  // then says so: the error alone looks as if nothing happened.
+  private noteCheckedAgain(before: string | undefined) {
+    const after = this.findBlockingDiagnostic()?.message;
+    if (after === undefined || after !== before) {
+      this.checkedAgain = undefined;
+      return;
+    }
+    this.checkedAgain = { message: after, at: new Date() };
+    if (this.noGraphShown) {
+      this.renderStartingNode();
     }
   }
 

@@ -52,6 +52,11 @@ export interface LineageCard {
   // A problem with the setup, not the project: links the Get Started page, and
   // gets the one toast of the window.
   setup: boolean;
+  // A list after the detail, and a line after the list.
+  bullets?: string[];
+  note?: string;
+  // Set when the last Try again ended on this same error.
+  checked?: string;
 }
 
 export interface LineageCardInput {
@@ -64,6 +69,8 @@ export interface LineageCardInput {
   profilesPath?: string;
   // The re-parse command is registered.
   canReparse: boolean;
+  // When the last Try again ended, if it ended on this same error.
+  checkedAgainAt?: Date;
 }
 
 export const ENV_VAR_DOCS_URL =
@@ -138,6 +145,13 @@ const PACKAGES_FILE = /specified in (packages|dependencies)\.yml/i;
 const PACKAGE_COUNTS =
   /(?:found|expects) (\d+) package\(s\) (?:based on packages )?specified in (?:packages|dependencies)\.yml, but (?:found )?only (\d+) package\(s\) installed/i;
 const NO_PROFILE = /no profile was specified/i;
+// Where the extension reads the variables it passes dbt
+// (PythonEnvironment's getEnvVars).
+const ENV_VAR_SOURCES = [
+  "a .env file (python.envFile, read through the Python extension)",
+  "the terminal.integrated.env settings",
+  "the environment VS Code was started with",
+];
 // Unlike a file dbt names in an error, this one has a space in its name.
 const FILE_WITH_SPACE = /\(([^()]+ [^()]*\.(?:sql|py|yml|yaml|csv))\)/;
 
@@ -177,6 +191,9 @@ export function lineageCard(input: LineageCardInput): LineageCard {
       ? [...actions, { id: "tryAgain", label: "Try again" }]
       : actions,
     setup: SETUP_KINDS.has(kind),
+    ...(input.checkedAgainAt && {
+      checked: checkedAgainLine(input.checkedAgainAt),
+    }),
   });
 
   switch (kind) {
@@ -258,11 +275,15 @@ export function lineageCard(input: LineageCardInput): LineageCard {
       const reader = name.startsWith("DBT_ENV_SECRET")
         ? "Your profile reads it"
         : "Your project reads it";
-      return copy(
-        `The environment variable ${name} isn't set`,
-        `${reader} with env_var(). Set it where VS Code can see it, then try again.`,
-        [{ id: "openEnvVarDocs", label: "How to set it" }],
-      );
+      return {
+        ...copy(
+          `The environment variable ${name} isn't set`,
+          `${reader} with env_var(). Power User passes dbt the variables set in:`,
+          [{ id: "openEnvVarDocs", label: "How to set it" }],
+        ),
+        bullets: ENV_VAR_SOURCES,
+        note: "Set it in one of these, then try again. A variable you export in a terminal doesn't reach dbt until you restart VS Code.",
+      };
     }
     case "packages": {
       const counts = PACKAGE_COUNTS.exec(error.message);
@@ -308,6 +329,16 @@ export function lineageCard(input: LineageCardInput): LineageCard {
         [SHOW_PROBLEMS, SHOW_OUTPUT],
       );
   }
+}
+
+// The line a card gets when Try again ended on the same error, with the time in
+// the user's locale.
+export function checkedAgainLine(at: Date): string {
+  const time = at.toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  return `Checked again at ${time}: still the same error`;
 }
 
 // dbt not found has its own toast already (dbt_client's "Please ensure dbt core
