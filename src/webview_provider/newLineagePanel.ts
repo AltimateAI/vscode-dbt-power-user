@@ -1284,12 +1284,14 @@ export class NewLineagePanel
           await commands.executeCommand("workbench.action.problems.focus");
           return;
         case "tryAgain": {
-          const before = this.findBlockingDiagnostic()?.message;
+          // The project re-parsed, which the banner's graph keeps after its
+          // editor closes.
+          const before = this.findBlockingDiagnostic(project)?.message;
           await commands.executeCommand(
             REPARSE_PROJECT_COMMAND,
             project?.projectRoot,
           );
-          this.noteCheckedAgain(before);
+          this.noteCheckedAgain(before, project);
           return;
         }
         case "revealFile":
@@ -1349,8 +1351,8 @@ export class NewLineagePanel
 
   // A Try again that ends on the error it started on redraws the card, which
   // then says so: the error alone looks as if nothing happened.
-  private noteCheckedAgain(before: string | undefined) {
-    const after = this.findBlockingDiagnostic()?.message;
+  private noteCheckedAgain(before: string | undefined, project?: DBTProject) {
+    const after = this.findBlockingDiagnostic(project)?.message;
     if (after === undefined || after !== before) {
       this.checkedAgain = undefined;
       return;
@@ -1418,11 +1420,14 @@ export class NewLineagePanel
     return this.readProjectName(project.projectRoot.fsPath) ?? loaded;
   }
 
-  private findBlockingDiagnostic():
-    | { message: string; category: string }
-    | undefined {
+  // The active editor's project's, unless another project is given.
+  private findBlockingDiagnostic(
+    project?: DBTProject,
+  ): { message: string; category: string } | undefined {
     try {
-      return this.queryManifestService.getProject()?.getBlockingDiagnostic();
+      return (
+        project ?? this.queryManifestService.getProject()
+      )?.getBlockingDiagnostic();
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       return { message, category: "unknown" };

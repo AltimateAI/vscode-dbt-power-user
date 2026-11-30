@@ -2012,6 +2012,27 @@ describe("NewLineagePanel — state card", () => {
         expect(lastCard().checked).toBeUndefined();
       });
 
+      it("from the banner, after the graph's editor closed, keeps the re-parsed project's error", async () => {
+        (panel as any).noGraphShown = false;
+        (panel as any).graphDrawn = true;
+        (panel as any).drawnFrom = { project };
+        // No active editor: the manifest service has no project.
+        (panel as any).queryManifestService.getProject.mockReturnValue(
+          undefined,
+        );
+        await (panel as any).handleCommand({
+          command: "lineageBannerAction",
+          args: { action: "tryAgain" },
+        });
+        expect(commands.executeCommand).toHaveBeenCalledWith(
+          REPARSE_PROJECT_COMMAND,
+          project.projectRoot,
+        );
+        (panel as any).queryManifestService.getProject.mockReturnValue(project);
+        (panel as any).renderStartingNode();
+        expect(lastCard().checked).toMatch(/still the same error$/);
+      });
+
       it("from the banner over a graph draws nothing", async () => {
         (panel as any).noGraphShown = false;
         (panel as any).graphDrawn = true;
