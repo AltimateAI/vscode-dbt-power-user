@@ -276,31 +276,27 @@ export function lineageCard(input: LineageCardInput): LineageCard {
       const installed = counts && Number(counts[2]);
       const failed = input.depsFailure;
       const at = failed && timeOfDay(failed.endedAt);
+      let detail: string;
+      if (failed) {
+        detail = failed.automatic
+          ? `Power User ran dbt deps automatically at ${at}, and it failed with the error below. Fix that, then run dbt deps again.`
+          : `dbt deps failed at ${at} with the error below. Fix that, then run dbt deps again.`;
+      } else {
+        detail = counts
+          ? `${file} lists ${listed} ${listed === 1 ? "package" : "packages"} and ${installed} ${installed === 1 ? "is" : "are"} installed.`
+          : `Run dbt deps to install what ${file} lists.`;
+      }
       return {
-        ...(failed
-          ? {
-              ...copy(
-                "dbt deps failed, so this project's packages aren't installed",
-                failed.automatic
-                  ? `Power User ran dbt deps automatically at ${at}, and it failed with the error below. Fix that, then run dbt deps again.`
-                  : `dbt deps failed at ${at} with the error below. Fix that, then run dbt deps again.`,
-                [],
-              ),
-              // dbt's reason for the failed dbt deps, in place of the parse's
-              // count, which the detail of the other card gives.
-              dbtMessage: failed.reason,
-              variant: "depsFailed" as const,
-            }
-          : {
-              ...copy(
-                "This project's packages aren't installed",
-                counts
-                  ? `${file} lists ${listed} ${listed === 1 ? "package" : "packages"} and ${installed} ${installed === 1 ? "is" : "are"} installed.`
-                  : `Run dbt deps to install what ${file} lists.`,
-                [],
-              ),
-              variant: "notInstalled" as const,
-            }),
+        ...copy(
+          failed
+            ? "dbt deps failed and this project's packages aren't installed"
+            : "This project's packages aren't installed",
+          detail,
+          [],
+        ),
+        // After a failed dbt deps, its reason in place of the parse's count.
+        ...(failed && { dbtMessage: failed.reason }),
+        variant: failed ? "depsFailed" : "notInstalled",
         // Installing packages re-checks the project, so there's no Try again.
         actions: [
           { id: "runDeps", label: "Run dbt deps" },

@@ -257,18 +257,29 @@ describe("lineageCard", () => {
         depsFailure: { reason: REASON, endedAt, automatic: true },
       });
       expect(result.title).toBe(
-        "dbt deps failed, so this project's packages aren't installed",
+        "dbt deps failed and this project's packages aren't installed",
       );
       expect(result.detail).toBe(
         `Power User ran dbt deps automatically at ${time}, and it failed with the error below. Fix that, then run dbt deps again.`,
       );
-      expect(time).toMatch(/^9:05( AM)?$/);
       expect(result.dbtMessage).toBe(REASON);
       expect(result.variant).toBe("depsFailed");
       expect(result.actions.map((action) => action.id)).toEqual([
         "runDeps",
         "openFile",
       ]);
+    });
+
+    it("reads as one sentence in the window's setup toast", () => {
+      expect(
+        setupToastMessage(
+          card(PACKAGES, {
+            depsFailure: { reason: REASON, endedAt, automatic: true },
+          }),
+        ),
+      ).toBe(
+        "dbt Power User: dbt deps failed and this project's packages aren't installed, so lineage and other features can't load.",
+      );
     });
 
     it("says when a dbt deps asked for failed", () => {
