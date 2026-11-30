@@ -2033,6 +2033,70 @@ describe("NewLineagePanel — state card", () => {
         expect(lastCard().checked).toMatch(/still the same error$/);
       });
 
+      it("from a card whose editor closed keeps the card's project's error", async () => {
+        // The card stays up; with no editor the manifest service has no project.
+        (panel as any).queryManifestService.getProject.mockReturnValue(
+          undefined,
+        );
+        await press("tryAgain");
+        expect(commands.executeCommand).toHaveBeenCalledWith(
+          REPARSE_PROJECT_COMMAND,
+          project.projectRoot,
+        );
+        // Not drawn now: it would be the note to open a file.
+        expect(renders()).toHaveLength(1);
+        (panel as any).queryManifestService.getProject.mockReturnValue(project);
+        (panel as any).renderStartingNode();
+        expect(lastCard().checked).toMatch(/still the same error$/);
+      });
+
+      it("on the same error keeps the line through the setup toast for another project", async () => {
+        await tryAgain({ message: ENV_VAR, category: "project-config" });
+        const other = {
+          ...project,
+          projectRoot: { fsPath: "/other" },
+          getBlockingDiagnostic: () => ({
+            message: PROFILE,
+            category: "project-config",
+          }),
+        };
+        (panel as any).dbtProjectContainer = {
+          getProjects: () => [other, project],
+        };
+        (window as any).showWarningMessage = jest.fn(() => Promise.resolve());
+        (panel as any).showSetupToast();
+        expect(window.showWarningMessage).toHaveBeenCalled();
+        (panel as any).renderStartingNode();
+        expect(lastCard().checked).toMatch(/still the same error$/);
+      });
+
+      it("on the same error says it only until the error goes away", async () => {
+        await tryAgain({ message: ENV_VAR, category: "project-config" });
+        blocking = undefined;
+        (panel as any).renderStartingNode();
+        blocking = { message: ENV_VAR, category: "project-config" };
+        (panel as any).renderStartingNode();
+        expect(lastCard().checked).toBeUndefined();
+      });
+
+      it("on the same error doesn't say it on another project's card with the same error", async () => {
+        await tryAgain({ message: ENV_VAR, category: "project-config" });
+        (panel as any).queryManifestService.getProject.mockReturnValue({
+          ...project,
+          projectRoot: { fsPath: "/other" },
+        });
+        (panel as any).renderStartingNode();
+        expect(lastCard().kind).toBe("env-var");
+        expect(lastCard().checked).toBeUndefined();
+      });
+
+      it("on the same error says it only until the view closes", async () => {
+        await tryAgain({ message: ENV_VAR, category: "project-config" });
+        (panel as any).forgetDrawnGraph();
+        (panel as any).renderStartingNode();
+        expect(lastCard().checked).toBeUndefined();
+      });
+
       it("from the banner over a graph draws nothing", async () => {
         (panel as any).noGraphShown = false;
         (panel as any).graphDrawn = true;

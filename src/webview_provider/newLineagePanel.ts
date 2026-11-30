@@ -129,8 +129,14 @@ export class NewLineagePanel
   private postedBanner: string | undefined;
   private reparseAvailable = false;
   // The error the last Try again ended on, when it was the one it started on,
-  // and when it ended. A card for that error says it was checked again.
-  private checkedAgain: { message: string; at: Date } | undefined;
+  // its project's root, and when it ended. A card for that error of that
+  // project says it was checked again.
+  private checkedAgain:
+    | { message: string; root?: string; at: Date }
+    | undefined;
+  // The project the shown card's error came from. Its buttons act on it after
+  // its editor closes, which leaves the card up.
+  private cardFrom: DBTProject | undefined;
   // The project and manifest event the drawn graph came from. The banner
   // follows them, not the active editor, which can close or move to a file
   // outside the project while the graph stays drawn.
@@ -247,6 +253,8 @@ export class NewLineagePanel
     this.noGraphShown = false;
     this.drawnFrom = undefined;
     this.postedBanner = undefined;
+    this.checkedAgain = undefined;
+    this.cardFrom = undefined;
   }
 
   protected onWebviewReady() {
@@ -395,6 +403,7 @@ export class NewLineagePanel
     this.noGraphShown = !this.graphDrawn;
     if (this.graphDrawn) {
       this.checkedAgain = undefined;
+      this.cardFrom = undefined;
     }
     const project = this.queryManifestService.getProject();
     this.drawnFrom =
@@ -1064,7 +1073,18 @@ export class NewLineagePanel
   } {
     const blocking = this.findBlockingDiagnostic();
     this.renderedBlocking = blocking?.message;
+    const project = this.queryManifestService.getProject();
+    const kept = this.checkedAgain;
+    if (
+      blocking?.message !== kept?.message ||
+      project?.projectRoot.fsPath !== kept?.root
+    ) {
+      // Gone, another error, or another project's: the same one coming back
+      // is checked anew.
+      this.checkedAgain = undefined;
+    }
     if (!blocking) {
+      this.cardFrom = undefined;
       return {
         missingLineageMessage: {
           message:
@@ -1073,10 +1093,8 @@ export class NewLineagePanel
       };
     }
     this.reportLineageError(blocking.message, blocking.category);
-    const card = this.buildCard(
-      blocking,
-      this.queryManifestService.getProject(),
-    );
+    this.cardFrom = project;
+    const card = this.buildCard(blocking, this.cardFrom, this.checkedAgain?.at);
     if (!this.reportedCardKinds.has(card.kind)) {
       this.reportedCardKinds.add(card.kind);
       this.telemetry.sendTelemetryEvent("lineageStateShown", {
@@ -1089,10 +1107,8 @@ export class NewLineagePanel
   private buildCard(
     blocking: { message: string; category: string },
     project?: DBTProject,
+    checkedAgainAt?: Date,
   ): LineageCard {
-    if (this.checkedAgain?.message !== blocking.message) {
-      this.checkedAgain = undefined;
-    }
     return lineageCard({
       message: blocking.message,
       projectName: this.safely(() =>
@@ -1101,7 +1117,7 @@ export class NewLineagePanel
       pythonPath: this.safely(() => project?.getPythonPath()),
       profilesPath: this.safely(() => this.profilesPath(project)),
       canReparse: this.reparseAvailable,
-      checkedAgainAt: this.checkedAgain?.at,
+      checkedAgainAt,
     });
   }
 
@@ -1252,7 +1268,9 @@ export class NewLineagePanel
   private async runLineageAction(
     action: StaleGraphActionId | LineageCardActionId,
     params?: { path?: string; line?: number; package?: string },
-    project = this.drawnFrom?.project ?? this.queryManifestService.getProject(),
+    project = this.drawnFrom?.project ??
+      this.cardFrom ??
+      this.queryManifestService.getProject(),
   ) {
     try {
       switch (action) {
@@ -1357,8 +1375,17 @@ export class NewLineagePanel
       this.checkedAgain = undefined;
       return;
     }
-    this.checkedAgain = { message: after, at: new Date() };
-    if (this.noGraphShown) {
+    this.checkedAgain = {
+      message: after,
+      root: project?.projectRoot.fsPath,
+      at: new Date(),
+    };
+    // Drawn now when the panel follows that project. With its editor closed, a
+    // render would show the note to open a file; the card's next render says it.
+    if (
+      this.noGraphShown &&
+      this.queryManifestService.getProject() === project
+    ) {
       this.renderStartingNode();
     }
   }

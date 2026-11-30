@@ -25,7 +25,8 @@ const LineageStateCard = ({ card }: { card: LineageCard }): JSX.Element => {
           <h2 className={styles.title}>{card.title}</h2>
         </header>
         {card.checked ? (
-          <p className={styles.checked} role="status">
+          // No role of its own: the card is already a live region.
+          <p className={styles.checked}>
             <i className="codicon codicon-history" />
             {card.checked}
           </p>

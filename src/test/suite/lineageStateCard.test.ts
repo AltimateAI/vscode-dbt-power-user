@@ -250,8 +250,9 @@ describe("lineageCard", () => {
         checkedAgainAt: at,
       }).checked,
     ).toBe(checkedAgainLine(at));
+    // The time's format follows the host's locale.
     expect(checkedAgainLine(at)).toMatch(
-      /^Checked again at 9:05( AM)?: still the same error$/,
+      /^Checked again at \S.*: still the same error$/,
     );
     expect(card("Env var required but not provided: 'SCHEMA'").checked).toBe(
       undefined,
