@@ -143,7 +143,8 @@ export class NewLineagePanel
   private noGraphShown = false;
   private renderedBlocking: string | undefined;
   private rebuildInProgress = false;
-  // One lineageStateShown per card kind, and one setup toast, per window.
+  // One lineageStateShown per card kind (and packages variant), and one setup
+  // toast, per window.
   private reportedCardKinds = new Set<string>();
   private setupToastShown = false;
   private setupToastTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1071,10 +1072,12 @@ export class NewLineagePanel
       blocking,
       this.queryManifestService.getProject(),
     );
-    if (!this.reportedCardKinds.has(card.kind)) {
-      this.reportedCardKinds.add(card.kind);
+    const shown = card.variant ? `${card.kind}:${card.variant}` : card.kind;
+    if (!this.reportedCardKinds.has(shown)) {
+      this.reportedCardKinds.add(shown);
       this.telemetry.sendTelemetryEvent("lineageStateShown", {
         kind: card.kind,
+        ...(card.variant && { variant: card.variant }),
       });
     }
     return { lineageCard: card };
@@ -1092,6 +1095,7 @@ export class NewLineagePanel
       pythonPath: this.safely(() => project?.getPythonPath()),
       profilesPath: this.safely(() => this.profilesPath(project)),
       canReparse: this.reparseAvailable,
+      depsFailure: this.safely(() => project?.getDepsFailure()),
     });
   }
 
@@ -1299,13 +1303,7 @@ export class NewLineagePanel
           if (project === undefined) {
             throw new Error("There's no dbt project to run dbt deps in");
           }
-          await window.withProgress(
-            {
-              location: ProgressLocation.Notification,
-              title: `Running dbt deps in ${path.basename(project.projectRoot.fsPath)}`,
-            },
-            () => project.installDeps(),
-          );
+          await this.runDeps(project);
           return;
         case "showOutput":
           await this.terminal.show(true);
@@ -1331,6 +1329,26 @@ export class NewLineagePanel
           "Could not run the lineage action: " + (error as Error).message,
         ),
       );
+    }
+  }
+
+  // A failed run draws the card again, which then says why. One that installs
+  // the packages re-checks the project, which draws it again.
+  private async runDeps(project: DBTProject) {
+    let installed = false;
+    try {
+      const result = await window.withProgress(
+        {
+          location: ProgressLocation.Notification,
+          title: `Running dbt deps in ${path.basename(project.projectRoot.fsPath)}`,
+        },
+        () => project.installDeps(),
+      );
+      installed = result?.exitCode === 0;
+    } finally {
+      if (!installed && this.noGraphShown) {
+        this.renderStartingNode();
+      }
     }
   }
 
