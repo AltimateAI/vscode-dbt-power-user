@@ -82,6 +82,25 @@ describe("partialGraphFiles", () => {
     expect(file.line).toBeUndefined();
     expect(file.action.args).toEqual({ path: "dbt_project.yml" });
   });
+
+  it("names a file outside the project by its own name, whatever its separators", () => {
+    for (const outside of [
+      "C:\\pkg\\models\\orders.sql",
+      "/elsewhere/pkg/models/orders.sql",
+    ]) {
+      const partial = { errors: [{ filePath: outside, message: BROKEN_REF }] };
+      const [file] = partialGraphFiles(partial, ROOT);
+      expect(file.path).toBe(outside);
+      expect(file.action).toMatchObject({
+        label: "Open orders.sql",
+        args: { path: outside },
+      });
+      expect(
+        partialGraphBanner({ graphDrawn: true, partial, projectRoot: ROOT })
+          ?.age,
+      ).toBe("orders.sql failed to parse");
+    }
+  });
 });
 
 describe("partialGraphBanner", () => {

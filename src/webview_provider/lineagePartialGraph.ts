@@ -83,6 +83,10 @@ const relativePath = (filePath: string, projectRoot: string): string => {
     : filePath;
 };
 
+// A shown path's file name. A file outside the project keeps its own path,
+// which has "\\" separators on Windows.
+const fileName = (shown: string): string => shown.split(/[\\/]/).pop() ?? shown;
+
 /** The files that failed to parse, once each, in the order dbt reported them. */
 export function partialGraphFiles(
   partial: PartialManifestErrors,
@@ -104,7 +108,7 @@ export function partialGraphFiles(
       errorCount: 1,
       action: {
         id: "openFile",
-        label: `Open ${path.posix.basename(shown)}`,
+        label: `Open ${fileName(shown)}`,
         args: { path: shown, ...(line !== undefined ? { line } : {}) },
       },
     });
@@ -113,9 +117,7 @@ export function partialGraphFiles(
 }
 
 const fileNames = (files: PartialGraphFile[]): string =>
-  files.length === 1
-    ? path.posix.basename(files[0].path)
-    : `${files.length} files`;
+  files.length === 1 ? fileName(files[0].path) : `${files.length} files`;
 
 /** The notice over a graph drawn from a partial manifest, or undefined. */
 export function partialGraphBanner(input: {
