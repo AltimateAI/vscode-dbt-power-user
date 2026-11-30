@@ -336,7 +336,7 @@ export function lineageCard(input: LineageCardInput): LineageCard {
 // A time of day in the user's locale, hours and minutes.
 function timeOfDay(ms: number): string {
   return new Date(ms).toLocaleTimeString([], {
-    hour: "2-digit",
+    hour: "numeric",
     minute: "2-digit",
   });
 }

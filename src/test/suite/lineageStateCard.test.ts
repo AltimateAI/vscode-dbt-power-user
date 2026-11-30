@@ -248,7 +248,7 @@ describe("lineageCard", () => {
       "Runtime Error Error checking out spec='main' for repo https://***@github.com/org/pkg.git";
     const endedAt = new Date(2026, 10, 30, 9, 5).getTime();
     const time = new Date(endedAt).toLocaleTimeString([], {
-      hour: "2-digit",
+      hour: "numeric",
       minute: "2-digit",
     });
 
@@ -262,6 +262,7 @@ describe("lineageCard", () => {
       expect(result.detail).toBe(
         `Power User ran dbt deps automatically at ${time}, and it failed with the error below. Fix that, then run dbt deps again.`,
       );
+      expect(time).toMatch(/^9:05( AM)?$/);
       expect(result.dbtMessage).toBe(REASON);
       expect(result.variant).toBe("depsFailed");
       expect(result.actions.map((action) => action.id)).toEqual([
