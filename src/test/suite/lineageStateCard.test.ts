@@ -251,7 +251,7 @@ describe("lineageCard", () => {
       }).checked,
     ).toBe(checkedAgainLine(at));
     expect(checkedAgainLine(at)).toMatch(
-      /^Checked again at 0?9:05( AM)?: still the same error$/,
+      /^Checked again at 9:05( AM)?: still the same error$/,
     );
     expect(card("Env var required but not provided: 'SCHEMA'").checked).toBe(
       undefined,

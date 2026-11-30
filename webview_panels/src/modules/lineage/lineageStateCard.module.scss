@@ -69,6 +69,8 @@ $card-meets-toolbar: 920px;
 .bullets {
   margin: 0;
   padding-left: 20px;
+  // The webview's reset drops list markers.
+  list-style: disc outside;
   line-height: 1.45;
   color: var(--vscode-descriptionForeground);
   overflow-wrap: anywhere;

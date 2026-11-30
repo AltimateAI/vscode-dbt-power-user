@@ -335,7 +335,7 @@ export function lineageCard(input: LineageCardInput): LineageCard {
 // the user's locale.
 export function checkedAgainLine(at: Date): string {
   const time = at.toLocaleTimeString([], {
-    hour: "2-digit",
+    hour: "numeric",
     minute: "2-digit",
   });
   return `Checked again at ${time}: still the same error`;
