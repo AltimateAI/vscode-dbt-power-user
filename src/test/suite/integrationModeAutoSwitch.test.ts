@@ -13,6 +13,8 @@ import {
 import { execFileSync } from "child_process";
 import {
   chmodSync,
+  existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -25,6 +27,7 @@ import { tmpdir } from "os";
 import * as path from "path";
 import { commands, ConfigurationTarget, Uri, window, workspace } from "vscode";
 import { DBTClient } from "../../dbt_client";
+import * as dbtCoreEvidence from "../../dbt_client/dbtCoreEvidence";
 import type { FusionTrialResult } from "../../dbt_client/fusionTrial";
 import {
   DbtCoreCheck,
@@ -3121,6 +3124,8 @@ describe("the safe switch to dbt Fusion", () => {
       // A file mode can't keep its owner from reading it on Windows, or root.
       const unreadable =
         process.platform === "win32" || process.getuid?.() === 0 ? it.skip : it;
+      // Windows has no pipes in the file system.
+      const withPipes = process.platform === "win32" ? it.skip : it;
 
       it("holds when another VS Code build or profile recorded dbt Core there", async () => {
         const recordFile = freshRecordFile();
@@ -3230,6 +3235,18 @@ describe("the safe switch to dbt Fusion", () => {
         expect(held(telemetry)).toMatchObject({ reason: "fusionTrial" });
       });
 
+      withPipes("goes on as without one when it is a pipe", async () => {
+        const recordFile = freshRecordFile();
+        mkdirSync(path.dirname(recordFile), { recursive: true });
+        execFileSync("mkfifo", [recordFile]);
+        const { svc, telemetry } = shipped({ recordFile, trial: "never" });
+        await svc.resolve(
+          new FakeMemento() as never,
+          new FakeMemento() as never,
+        );
+        expect(held(telemetry)).toMatchObject({ reason: "fusionTrial" });
+      });
+
       it("is written by a dbt Core window and holds a window of another build or profile", async () => {
         const recordFile = freshRecordFile();
         const core = shipped({ recordFile });
@@ -3300,13 +3317,72 @@ describe("the safe switch to dbt Fusion", () => {
             expect.anything(),
           );
 
+          // Unblocked: a window that tried again would now write the record.
+          rmSync(path.join(blocked, "dbt-power-user"));
           await globalState.update(DBT_CORE_WORKED_KEY, undefined);
           await svc.dbtCoreWorked();
           expect(typeof globalState.get(DBT_CORE_WORKED_KEY)).toBe("number");
           expect(telemetry.sendTelemetryError).toHaveBeenCalledTimes(1);
+          expect(existsSync(recordFile)).toBe(false);
         } finally {
           rmSync(blocked, { recursive: true, force: true });
         }
+      });
+
+      withPipes(
+        "counts a pipe where the record goes once, and still records in globalState",
+        async () => {
+          const recordFile = freshRecordFile();
+          mkdirSync(path.dirname(recordFile), { recursive: true });
+          execFileSync("mkfifo", [recordFile]);
+          const globalState = new FakeMemento();
+          const { svc, telemetry } = shipped({ recordFile });
+          await svc.resolve(new FakeMemento() as never, globalState as never);
+
+          // Writing to the pipe would wait for a reader that never comes.
+          await expect(svc.dbtCoreWorked()).resolves.toBeUndefined();
+          expect(typeof globalState.get(DBT_CORE_WORKED_KEY)).toBe("number");
+          expect(telemetry.sendTelemetryError).toHaveBeenCalledTimes(1);
+          expect(telemetry.sendTelemetryError).toHaveBeenCalledWith(
+            "dbtIntegrationDbtCoreRecordError",
+            expect.anything(),
+          );
+          expect(lstatSync(recordFile).isFIFO()).toBe(true);
+        },
+      );
+
+      it("records in globalState while the home write hasn't finished", async () => {
+        const write = jest
+          .spyOn(dbtCoreEvidence, "writeDbtCoreRecord")
+          .mockReturnValue(new Promise<void>(() => {}));
+        try {
+          const globalState = new FakeMemento();
+          const { svc } = shipped({ recordFile: freshRecordFile() });
+          await svc.resolve(new FakeMemento() as never, globalState as never);
+          void svc.dbtCoreWorked();
+          await new Promise((resolve) => setImmediate(resolve));
+          expect(write).toHaveBeenCalledTimes(1);
+          expect(typeof globalState.get(DBT_CORE_WORKED_KEY)).toBe("number");
+        } finally {
+          write.mockRestore();
+        }
+      });
+
+      it("writes over a damaged record, and counts nothing", async () => {
+        const recordFile = freshRecordFile();
+        mkdirSync(path.dirname(recordFile), { recursive: true });
+        writeFileSync(recordFile, '{"dbtCoreWorkedAt": 17');
+        const { svc, telemetry } = shipped({ recordFile });
+        await svc.resolve(
+          new FakeMemento() as never,
+          new FakeMemento() as never,
+        );
+        const before = Date.now();
+        await svc.dbtCoreWorked();
+        expect(
+          JSON.parse(readFileSync(recordFile, "utf8")).dbtCoreWorkedAt,
+        ).toBeGreaterThanOrEqual(before);
+        expect(telemetry.sendTelemetryError).not.toHaveBeenCalled();
       });
 
       unreadable(

@@ -878,19 +878,24 @@ export class IntegrationModeService {
       typeof at === "number" &&
       now - at >= 0 &&
       now - at < DBT_CORE_WORKED_EVERY_MS;
-    // First: it never rejects, so a failed globalState write can't skip it.
-    await this.recordInHome(now, writtenLately);
-    if (!writtenLately(this.globalState?.get<unknown>(DBT_CORE_WORKED_KEY))) {
-      await this.globalState?.update(DBT_CORE_WORKED_KEY, now);
+    // Neither record waits for the other: a home write that fails or doesn't
+    // finish can't keep globalState from being written, or the other way round.
+    const inHome = this.recordInHome(now, writtenLately);
+    try {
+      if (!writtenLately(this.globalState?.get<unknown>(DBT_CORE_WORKED_KEY))) {
+        await this.globalState?.update(DBT_CORE_WORKED_KEY, now);
+      }
+    } finally {
+      await inHome;
     }
   }
 
   /**
    * Writes the record in the user's home, which every VS Code build and
    * profile of this user reads. A failure (no home, a read-only one, a record
-   * that is there but can't be read) is counted once and not tried again in
-   * this window: the globalState record still holds this build and profile,
-   * as before.
+   * that is there but can't be read or isn't a file) is counted once and not
+   * tried again in this window: the globalState record still holds this build
+   * and profile, as before.
    */
   private async recordInHome(
     now: number,

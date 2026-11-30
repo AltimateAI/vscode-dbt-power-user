@@ -46,7 +46,7 @@ type Head = { text: string; size: number; mtimeMs: number };
 
 /**
  * The first `bytes` of a regular file, its size and mtime. Undefined when there
- * is no file there, or it isn't a regular file; throws when it can't be read.
+ * is nothing there; throws when it can't be read or isn't a regular file.
  */
 function headOf(file: string, bytes: number): Head | undefined {
   let fd: number;
@@ -61,7 +61,7 @@ function headOf(file: string, bytes: number): Head | undefined {
   try {
     const stats = fstatSync(fd);
     if (!stats.isFile()) {
-      return undefined;
+      throw new Error("Not a regular file");
     }
     const buffer = Buffer.alloc(bytes);
     const read = readSync(fd, buffer, 0, bytes, 0);
@@ -79,7 +79,7 @@ function headOf(file: string, bytes: number): Head | undefined {
   }
 }
 
-/** As `headOf`, but undefined when the file can't be read either. */
+/** As `headOf`, but undefined when it can't be read or isn't a regular file. */
 function readHead(file: string, bytes: number): Head | undefined {
   try {
     return headOf(file, bytes);
@@ -130,8 +130,9 @@ export function readDbtCoreRecord(file: string): number | undefined {
 
 /**
  * The time in a record file, for the window about to write it: undefined when
- * there is no record, and throws when the file is there but can't be read, as
- * writing it would then do nothing for the windows reading it.
+ * there is no record, and throws when something is there but can't be read or
+ * isn't a regular file. Writing it would then do nothing for the windows
+ * reading it, and writing to a pipe would wait for a reader.
  */
 export function readDbtCoreRecordToWrite(file: string): number | undefined {
   const head = headOf(file, RECORD_MAX_BYTES);
