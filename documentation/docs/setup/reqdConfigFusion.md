@@ -63,10 +63,15 @@ When the window switches, Power User tells you once per project, for example:
 
 ### When dbt Core worked recently
 
-A window keeps dbt Core mode when dbt Core worked on this machine in the last 7 days, that is when either:
+A window keeps dbt Core mode when dbt Core worked on this machine in the last 7 days, that is when any of these is true:
 
-- a dbt Core mode window read a dbt 1.x project on this machine. Power User records this for the machine (one VS Code profile), not for the workspace: dbt Core used in one repository keeps every other workspace in dbt Core mode for 7 days, including one that only uses dbt Fusion;
-- dbt Core's `partial_parse.msgpack` in one of the workspace's projects changed in that time. Power User looks in `DBT_TARGET_PATH`, else the project's `target-path`, else `target`. dbt Fusion doesn't write this file. A `partial_parse.msgpack` committed to the repository counts from its file time.
+- a dbt Core mode window read a dbt 1.x project on this machine. Power User records this for the machine, not for the workspace: dbt Core used in one repository keeps every other workspace in dbt Core mode for 7 days, including one that only uses dbt Fusion. The record is kept in VS Code's storage and in `~/.altimate/dbt-power-user/dbt-core-worked.json`, so every VS Code build (such as Cursor) and profile of your user account sees it. A remote window keeps it on the remote machine;
+- dbt Core's `partial_parse.msgpack` in one of the workspace's projects changed in that time. Power User looks in `DBT_TARGET_PATH`, else the project's `target-path`, else `target`. dbt Fusion doesn't write this file;
+- dbt Core's `manifest.json` in the same folder changed in that time. dbt Core rewrites it on every command, such as `dbt ls` or `dbt run`, even when `partial_parse.msgpack` stays as it was. dbt Fusion writes its own 2.x version into it, so a project only dbt Fusion parsed doesn't count.
+
+A `partial_parse.msgpack` or `manifest.json` committed to the repository counts from its file time.
+
+If dbt Core works on the machine while a window's trial runs, the window says so when the trial has parsed, instead of offering to reload with dbt Fusion: the next window would keep dbt Core mode anyway.
 
 To use dbt Fusion in such a workspace sooner, set `dbt.dbtIntegration` to `fusion`, or choose **Use dbt Fusion** where Power User offers it.
 
