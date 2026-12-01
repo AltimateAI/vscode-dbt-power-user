@@ -71,7 +71,7 @@ A window keeps dbt Core mode when dbt Core worked on this machine in the last 7 
 
 A `partial_parse.msgpack` or `manifest.json` committed to the repository counts from its file time.
 
-If dbt Core works on the machine while a window's trial runs, the window says so when the trial has parsed, instead of offering to reload with dbt Fusion: the next window would keep dbt Core mode anyway.
+If dbt Core works on the machine while a window's trial runs, a window that would offer to reload with dbt Fusion once the trial has parsed says that dbt Core worked recently instead: the next window would keep dbt Core mode anyway. A window without a usable Python keeps the Python error it already showed.
 
 To use dbt Fusion in such a workspace sooner, set `dbt.dbtIntegration` to `fusion`, or choose **Use dbt Fusion** where Power User offers it.
 
