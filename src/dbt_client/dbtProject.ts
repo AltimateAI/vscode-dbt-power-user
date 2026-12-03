@@ -89,7 +89,7 @@ import { ProjectConfigChangedEvent } from "./event/projectConfigChangedEvent";
 import { RunResultsEvent } from "./event/runResultsEvent";
 import { getDbtIntegrationMode } from "./integrationMode";
 import { isPackageInstall } from "./packageInstallCommand";
-import { PythonEnvironment } from "./pythonEnvironment";
+import { isInFolder, PythonEnvironment } from "./pythonEnvironment";
 
 interface FileNameTemplateMap {
   [key: string]: string;
@@ -352,6 +352,7 @@ export class DBTProject implements Disposable {
           staleManifest: (
             parsedManifest as ParsedManifest & { stale?: StaleManifest }
           ).stale,
+          partialManifest: parsedManifest.partial,
         };
         this._manifestCacheEvent = manifestCacheEvent;
         this.stampManifestFreshness();
@@ -431,9 +432,13 @@ export class DBTProject implements Disposable {
     this.PythonEnvironment.initialize()
       .then(() => {
         this.disposables.push(
-          this.PythonEnvironment.onPythonEnvironmentChanged(() =>
-            this.onPythonEnvironmentChanged(),
-          ),
+          this.PythonEnvironment.onPythonEnvironmentChanged((folder) => {
+            // Another folder's interpreter changed; this project's did not.
+            if (folder && !isInFolder(this.projectRoot.fsPath, folder.fsPath)) {
+              return;
+            }
+            this.onPythonEnvironmentChanged();
+          }),
           this.PythonEnvironment.onEnvironmentVariablesChanged((folder) =>
             this.recheckAfter("envChange", folder),
           ),
@@ -2554,9 +2559,10 @@ export class DBTProject implements Disposable {
     }
   }
 
-  /** The interpreter dbt runs in, when the Python extension has one. */
+  /** The interpreter dbt runs in for this project (its workspace folder's),
+   * when there is one. */
   getPythonPath(): string | undefined {
-    return this.PythonEnvironment.pythonPath;
+    return this.PythonEnvironment.getPythonPath(this.projectRoot.fsPath);
   }
 
   /** DBT_PROFILES_DIR as dbt's Python process for this project sees it. */
