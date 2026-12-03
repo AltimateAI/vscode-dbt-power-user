@@ -705,6 +705,67 @@ describe("DBTProject Test Suite", () => {
     });
   });
 
+  describe("a change of Python interpreter", () => {
+    const folder = path.resolve(path.sep, "ws", "proj_b");
+    const projectRoot = path.join(folder, "transform");
+
+    async function projectListening() {
+      dbtProject = new DBTProject(
+        mockPythonEnvironment,
+        dbtProjectLogFactory as any,
+        mockCommandFactory,
+        mockTerminal,
+        mockSharedStateService,
+        mockTelemetry,
+        mockExecutionInfrastructure,
+        jest.fn().mockReturnValue(mockProjectIntegration) as any,
+        mockAltimate,
+        mockValidationProvider,
+        mockAltimateAuthService,
+        mockRunHistoryService,
+        vscode.Uri.file(projectRoot),
+        {},
+        mockManifestChangedEmitter,
+      );
+      // The project listens once the environment has initialized.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const initialize = jest
+        .spyOn(dbtProject, "initialize")
+        .mockResolvedValue(undefined);
+      const listener = (
+        mockPythonEnvironment.onPythonEnvironmentChanged as unknown as jest.Mock
+      ).mock.calls[0][0] as (folder?: vscode.Uri) => void;
+      return { initialize, change: listener };
+    }
+
+    it("for the project's own workspace folder re-initializes it", async () => {
+      const { initialize, change } = await projectListening();
+      change(vscode.Uri.file(folder));
+      expect(initialize).toHaveBeenCalledTimes(1);
+    });
+
+    it("for another workspace folder leaves it running", async () => {
+      const { initialize, change } = await projectListening();
+      change(vscode.Uri.file(path.resolve(path.sep, "ws", "proj_a")));
+      change(vscode.Uri.file(`${folder}2`));
+      expect(initialize).not.toHaveBeenCalled();
+    });
+
+    it("for no particular folder re-initializes it, as before", async () => {
+      const { initialize, change } = await projectListening();
+      change(undefined);
+      expect(initialize).toHaveBeenCalledTimes(1);
+    });
+
+    it("is read for the project's own folder", async () => {
+      const getPythonPath = jest.fn((_root: string) => "/venvs/b/bin/python");
+      Object.assign(mockPythonEnvironment, { getPythonPath });
+      await projectListening();
+      expect(dbtProject.getPythonPath()).toBe("/venvs/b/bin/python");
+      expect(getPythonPath).toHaveBeenCalledWith(projectRoot);
+    });
+  });
+
   describe("Event Handling", () => {
     beforeEach(() => {
       const projectUri = vscode.Uri.file("/test/project");

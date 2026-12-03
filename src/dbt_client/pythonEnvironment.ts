@@ -112,13 +112,41 @@ function isInside(path: string, directory: string): boolean {
   return rest !== "" && !/^\.\.(?:[\\/]|$)/.test(rest) && !isAbsolute(rest);
 }
 
+/** `value` with either separator as `/`, no trailing separator, and case
+ * folded on Windows and macOS, whose default filesystems ignore it. */
+function comparablePath(value: string): string {
+  const normalized = value.replace(/[\\/]+/g, "/");
+  const trimmed =
+    normalized.length > 1 && normalized.endsWith("/")
+      ? normalized.slice(0, -1)
+      : normalized;
+  return process.platform === "win32" || process.platform === "darwin"
+    ? trimmed.toLowerCase()
+    : trimmed;
+}
+
+/**
+ * Whether `path` is `folder` or inside it, on a separator boundary. Compared
+ * as dbt-integration compares a project root with the folder an environment
+ * change is for, so both restart the same projects.
+ */
+export function isInFolder(path: string, folder: string): boolean {
+  const root = comparablePath(path);
+  const scope = comparablePath(folder);
+  return (
+    root === scope || root.startsWith(scope.endsWith("/") ? scope : `${scope}/`)
+  );
+}
+
 type EnvFrom = "process" | "integrated" | "dotenv";
 interface EnvVarsResult {
   vars: EnvironmentVariables;
   sources: Record<string, EnvFrom>;
 }
 interface PythonExecutionDetails {
-  getPythonPath: () => string;
+  /** The interpreter selected for `resource` (a workspace folder), or for the
+   * window without one. */
+  getPythonPath: (resource?: Uri) => string;
   onDidChangeExecutionDetails: Event<Uri | undefined>;
   getEnvVars: (workspaceFolder?: WorkspaceFolder) => EnvVarsResult;
 }
@@ -151,6 +179,9 @@ export class PythonEnvironment {
   // Changes are resolved in order, and only the latest is announced.
   private interpreterChangeResolved: Promise<void> = Promise.resolve();
   private interpreterChangeCount = 0;
+  // The folder of each change listeners have not heard of yet (undefined: the
+  // window's, or a resource in no folder).
+  private pendingChangeFolders: (Uri | undefined)[] = [];
 
   constructor(
     @inject("DBTTerminal")
@@ -182,8 +213,31 @@ export class PythonEnvironment {
     }
   }
 
-  public get pythonPath() {
-    const override = this.getResolvedConfigValue("dbtPythonPathOverride");
+  /** The window's interpreter: what runs for no particular project (dbt's
+   * installation check, project discovery, the Get Started wizard). */
+  public get pythonPath(): string {
+    return this.interpreterFor(undefined);
+  }
+
+  /**
+   * The interpreter for the dbt project at `projectRoot`: in a multi-root
+   * workspace each folder selects its own. Resolved on every call, so a
+   * change of selection applies at once. A project in no workspace folder
+   * gets the window's.
+   */
+  public getPythonPath(projectRoot: string): string {
+    return this.interpreterFor(
+      workspace.getWorkspaceFolder(Uri.file(projectRoot)),
+    );
+  }
+
+  /** `dbt.dbtPythonPathOverride` set for `folder` when it names a usable
+   * interpreter, else the Python extension's interpreter for that folder. */
+  private interpreterFor(folder: WorkspaceFolder | undefined): string {
+    const override = this.getResolvedConfigValue(
+      "dbtPythonPathOverride",
+      folder,
+    );
     if (override) {
       if (this.isUsableInterpreterOverride(override)) {
         return override;
@@ -193,7 +247,7 @@ export class PythonEnvironment {
       // otherwise poison every dbt/pip invocation as "Command not found".
       // Ignore it and fall back to normal detection. sendTelemetry=true so we
       // can watch recovery across the affected machines, once per value: this
-      // getter runs on every read of the interpreter.
+      // runs on every read of the interpreter.
       if (!this.ignoredOverridesReported.has(override)) {
         this.ignoredOverridesReported.add(override);
         this.dbtTerminal.warn(
@@ -203,7 +257,7 @@ export class PythonEnvironment {
         );
       }
     }
-    const selected = this.executionDetails!.getPythonPath();
+    const selected = this.executionDetails!.getPythonPath(folder?.uri);
     return this.fallback?.missing === selected ? this.fallback.path : selected;
   }
 
@@ -243,10 +297,14 @@ export class PythonEnvironment {
     this.reportedMissingInterpreters.add(interpreterPath);
     const held = this.heldNotes?.();
     // An override wins over the Python extension's selection, so only editing
-    // the setting helps.
+    // the setting helps. A folder of a multi-root workspace can set its own.
     if (
       this.executionDetails !== undefined &&
-      this.getResolvedConfigValue("dbtPythonPathOverride") === interpreterPath
+      [undefined, ...(workspace.workspaceFolders ?? [])].some(
+        (folder) =>
+          this.getResolvedConfigValue("dbtPythonPathOverride", folder) ===
+          interpreterPath,
+      )
     ) {
       const answer = await window.showErrorMessage(
         withHeldNote(
@@ -384,7 +442,9 @@ export class PythonEnvironment {
   }
 
   /** Fires after a change of interpreter has been resolved, so a listener
-   * reading `pythonPath` gets the interpreter now in use, fallback included. */
+   * reading `pythonPath` gets the interpreter now in use, fallback included.
+   * Carries the workspace folder whose interpreter changed, or undefined when
+   * the change is the window's or concerns every folder. */
   public get onPythonEnvironmentChanged(): Event<Uri | undefined> {
     return this.interpreterChanges.event;
   }
@@ -422,14 +482,18 @@ export class PythonEnvironment {
   }
 
   /** A change that arrives while an earlier one is still resolving supersedes
-   * it: listeners hear once, after the latest selection is resolved. */
+   * it: listeners hear once, after the latest selection is resolved, for the
+   * folder every change since they last heard was for, else for all. */
   private interpreterChanged(resource: Uri | undefined): void {
     const change = ++this.interpreterChangeCount;
+    this.pendingChangeFolders.push(
+      resource ? workspace.getWorkspaceFolder(resource)?.uri : undefined,
+    );
     this.interpreterChangeResolved = this.interpreterChangeResolved
       .then(() => this.resolveInterpreter())
       .then(() => {
         if (change === this.interpreterChangeCount) {
-          this.interpreterChanges.fire(resource);
+          this.interpreterChanges.fire(this.takeChangedFolder());
         }
       })
       .catch((error) =>
@@ -439,6 +503,15 @@ export class PythonEnvironment {
           error,
         ),
       );
+  }
+
+  /** The one folder every pending change was for, else undefined: a
+   * superseded change for another folder must not go unheard. */
+  private takeChangedFolder(): Uri | undefined {
+    const [first, ...rest] = this.pendingChangeFolders.splice(0);
+    return first && rest.every((folder) => folder?.fsPath === first.fsPath)
+      ? first
+      : undefined;
   }
 
   /**
@@ -904,39 +977,12 @@ export class PythonEnvironment {
     this.isPython3 = envDetails?.version?.[0] === "3";
     this._pythonVersion = envDetails?.version?.join(".");
 
-    const dbtInstalledPythonPath: string[] = [];
-    // TODO: support multiple workspacefolders for python detection
-    // for (const workspaceFolder of workspace.workspaceFolders || []) {
-    //   const candidatePythonPath = api.settings.getExecutionDetails(
-    //     workspaceFolder.uri,
-    //   ).execCommand[0];
-
-    //   const dbtInstalledCommand =
-    //     this.dbtCommandFactory.createVerifyDbtInstalledCommand();
-    //   const checkDBTInstalledProcess =
-    //     this.commandProcessExecutionFactory.createCommandProcessExecution({
-    //       command: candidatePythonPath,
-    //       args: dbtInstalledCommand.processExecutionParams.args,
-    //     });
-
-    //   try {
-    //     await checkDBTInstalledProcess.complete();
-    //   } catch {
-    //     continue;
-    //   }
-
-    //   dbtInstalledPythonPath.push(candidatePythonPath);
-    // }
-
     return (this.executionDetails = {
-      getPythonPath: () => {
-        if (dbtInstalledPythonPath.length > 0) {
-          return dbtInstalledPythonPath[0];
-        } else {
-          return api.settings.getExecutionDetails(workspace.workspaceFile)
-            .execCommand[0];
-        }
-      },
+      // A folder's own selection in a multi-root workspace; for the
+      // workspace file, the Python extension answers with the first folder's.
+      getPythonPath: (resource?: Uri) =>
+        api.settings.getExecutionDetails(resource ?? workspace.workspaceFile)
+          .execCommand[0],
       onDidChangeExecutionDetails: api.settings.onDidChangeExecutionDetails,
       getEnvVars: (workspaceFolder?: WorkspaceFolder) =>
         this.collectEnvVars(workspaceFolder, api),
