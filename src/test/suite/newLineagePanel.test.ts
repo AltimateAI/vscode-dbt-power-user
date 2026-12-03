@@ -2419,4 +2419,25 @@ describe("NewLineagePanel — partial-graph notice", () => {
     );
     delete (window as any).showTextDocument;
   });
+  it("drops a Try again's line once a left-out model's card has shown", () => {
+    blocking = { message: BROKEN_REF, category: "manifest-rebuild" };
+    event = manifest(["stg_orders"], failed(SYNTAX));
+    // A Try again on this error ended on it.
+    (panel as any).checkedAgain = {
+      message: BROKEN_REF,
+      root: native("/ws"),
+      at: new Date(),
+    };
+    activate("orders.sql");
+    panel.eventMapChanged(new Map());
+    expect(lastRender().lineageCard.checked).toMatch(/still the same error$/);
+
+    activate("customers.sql");
+    panel.eventMapChanged(new Map());
+    expect(lastRender().lineageCard.kind).toBe("model-not-parsed");
+
+    activate("orders.sql");
+    panel.eventMapChanged(new Map());
+    expect(lastRender().lineageCard.checked).toBeUndefined();
+  });
 });

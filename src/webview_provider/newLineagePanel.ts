@@ -1108,11 +1108,12 @@ export class NewLineagePanel
     const project = this.queryManifestService.getProject();
     const kept = this.checkedAgain;
     if (
+      dropped ||
       blocking?.message !== kept?.message ||
       project?.projectRoot.fsPath !== kept?.root
     ) {
-      // Gone, another error, or another project's: the same one coming back
-      // is checked anew.
+      // Gone, another error (a left-out model's card names its own file's),
+      // or another project's: the same one coming back is checked anew.
       this.checkedAgain = undefined;
     }
     if (blocking) {
