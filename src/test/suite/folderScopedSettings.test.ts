@@ -89,6 +89,7 @@ const RESOURCE_SETTINGS = [
   "dbt.allowListFolders",
   "dbt.buildModelCommandAdditionalParams",
   "dbt.dbtCustomRunnerImport",
+  "dbt.dbtPythonPathOverride",
   "dbt.deferConfigPerProject",
   "dbt.disableDepthsCalculation",
   "dbt.fileNameTemplateGenerateModel",
@@ -102,14 +103,13 @@ const RESOURCE_SETTINGS = [
   "dbt.unquotedCaseInsensitiveIdentifierRegex",
 ];
 // Settings with one consumer per window (account, telemetry, UI panels, the
-// MCP server, the interpreter and the integration mode).
+// MCP server and the integration mode).
 const WINDOW_SETTINGS = [
   "dbt.altimateAiKey",
   "dbt.altimateInstanceName",
   "dbt.altimateUrl",
   "dbt.conversationsPollingInterval",
   "dbt.dbtIntegration",
-  "dbt.dbtPythonPathOverride",
   "dbt.disableQueryHistory",
   "dbt.enableCollaboration",
   "dbt.enableMcpDataSourceQueryTools",

@@ -21,7 +21,7 @@ This page provides a comprehensive overview of all available configuration setti
 #### dbt.dbtPythonPathOverride
 
 - **Type**: string
-- **Description**: Specify a custom path to your Python executable or entrypoint. This is useful when you need to use a specific Python environment different from the VS Code Python extension's default. Most users should leave this empty and configure their Python environment through the VS Code Python extension instead.
+- **Description**: Specify a custom path to your Python executable or entrypoint. This is useful when you need to use a specific Python environment different from the VS Code Python extension's default. Most users should leave this empty and configure their Python environment through the VS Code Python extension instead. In a multi-root workspace, each folder's dbt projects run on the interpreter selected for that folder, and a value set in a folder's settings applies to that folder only.
 
 #### dbt.dbtCustomRunnerImport
 
