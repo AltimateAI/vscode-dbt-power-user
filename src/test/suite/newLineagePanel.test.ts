@@ -2209,6 +2209,165 @@ describe("NewLineagePanel — state card", () => {
       expect(commands.executeCommand).not.toHaveBeenCalled();
     });
 
+    describe("a Try again that ends", () => {
+      const ENV_VAR = "Env var required but not provided: 'SCHEMA'";
+      // The re-parse leaves `after` standing.
+      const tryAgain = async (after: typeof blocking) => {
+        (commands.executeCommand as jest.Mock).mockImplementationOnce(
+          async () => {
+            blocking = after;
+          },
+        );
+        await press("tryAgain");
+      };
+      const lastCard = () => {
+        const all = renders();
+        return all[all.length - 1]?.args.lineageCard;
+      };
+
+      beforeEach(() => {
+        blocking = { message: ENV_VAR, category: "project-config" };
+        (panel as any).renderStartingNode();
+      });
+
+      it("on the error it started on draws the card again, saying so", async () => {
+        await tryAgain({ message: ENV_VAR, category: "project-config" });
+        expect(renders()).toHaveLength(2);
+        expect(lastCard().checked).toMatch(
+          /^Checked again at .+: still the same error$/,
+        );
+        expect(lastCard().kind).toBe("env-var");
+      });
+
+      it("on another error leaves that error's card without the line", async () => {
+        await tryAgain({ message: PROFILE, category: "project-config" });
+        // The diagnostics change draws the new card.
+        (panel as any).renderStartingNode();
+        expect(lastCard().kind).toBe("profile-not-found");
+        expect(lastCard().checked).toBeUndefined();
+      });
+
+      it("with no error draws nothing itself", async () => {
+        await tryAgain(undefined);
+        expect(renders()).toHaveLength(1);
+      });
+
+      it("on the same error says it only until another error shows", async () => {
+        await tryAgain({ message: ENV_VAR, category: "project-config" });
+        blocking = { message: PROFILE, category: "project-config" };
+        (panel as any).renderStartingNode();
+        blocking = { message: ENV_VAR, category: "project-config" };
+        (panel as any).renderStartingNode();
+        expect(lastCard().checked).toBeUndefined();
+      });
+
+      it("on the same error says it only until a graph is drawn", async () => {
+        await tryAgain({ message: ENV_VAR, category: "project-config" });
+        (panel as any).getStartingNode = () => ({ node: {}, aiEnabled: false });
+        (panel as any).getStaleGraphBanner = () => undefined;
+        (panel as any).reportLineageRendered = () => {};
+        (panel as any).renderStartingNode();
+        delete (panel as any).getStartingNode;
+        (panel as any).renderStartingNode();
+        expect(lastCard().checked).toBeUndefined();
+      });
+
+      it("from the banner, after the graph's editor closed, keeps the re-parsed project's error", async () => {
+        (panel as any).noGraphShown = false;
+        (panel as any).graphDrawn = true;
+        (panel as any).drawnFrom = { project };
+        // No active editor: the manifest service has no project.
+        (panel as any).queryManifestService.getProject.mockReturnValue(
+          undefined,
+        );
+        await (panel as any).handleCommand({
+          command: "lineageBannerAction",
+          args: { action: "tryAgain" },
+        });
+        expect(commands.executeCommand).toHaveBeenCalledWith(
+          REPARSE_PROJECT_COMMAND,
+          project.projectRoot,
+        );
+        (panel as any).queryManifestService.getProject.mockReturnValue(project);
+        (panel as any).renderStartingNode();
+        expect(lastCard().checked).toMatch(/still the same error$/);
+      });
+
+      it("from a card whose editor closed keeps the card's project's error", async () => {
+        // The card stays up; with no editor the manifest service has no project.
+        (panel as any).queryManifestService.getProject.mockReturnValue(
+          undefined,
+        );
+        await press("tryAgain");
+        expect(commands.executeCommand).toHaveBeenCalledWith(
+          REPARSE_PROJECT_COMMAND,
+          project.projectRoot,
+        );
+        // Not drawn now: it would be the note to open a file.
+        expect(renders()).toHaveLength(1);
+        (panel as any).queryManifestService.getProject.mockReturnValue(project);
+        (panel as any).renderStartingNode();
+        expect(lastCard().checked).toMatch(/still the same error$/);
+      });
+
+      it("on the same error keeps the line through the setup toast for another project", async () => {
+        await tryAgain({ message: ENV_VAR, category: "project-config" });
+        const other = {
+          ...project,
+          projectRoot: { fsPath: "/other" },
+          getBlockingDiagnostic: () => ({
+            message: PROFILE,
+            category: "project-config",
+          }),
+        };
+        (panel as any).dbtProjectContainer = {
+          getProjects: () => [other, project],
+        };
+        (window as any).showWarningMessage = jest.fn(() => Promise.resolve());
+        (panel as any).showSetupToast();
+        expect(window.showWarningMessage).toHaveBeenCalled();
+        (panel as any).renderStartingNode();
+        expect(lastCard().checked).toMatch(/still the same error$/);
+      });
+
+      it("on the same error says it only until the error goes away", async () => {
+        await tryAgain({ message: ENV_VAR, category: "project-config" });
+        blocking = undefined;
+        (panel as any).renderStartingNode();
+        blocking = { message: ENV_VAR, category: "project-config" };
+        (panel as any).renderStartingNode();
+        expect(lastCard().checked).toBeUndefined();
+      });
+
+      it("on the same error doesn't say it on another project's card with the same error", async () => {
+        await tryAgain({ message: ENV_VAR, category: "project-config" });
+        (panel as any).queryManifestService.getProject.mockReturnValue({
+          ...project,
+          projectRoot: { fsPath: "/other" },
+        });
+        (panel as any).renderStartingNode();
+        expect(lastCard().kind).toBe("env-var");
+        expect(lastCard().checked).toBeUndefined();
+      });
+
+      it("on the same error says it only until the view closes", async () => {
+        await tryAgain({ message: ENV_VAR, category: "project-config" });
+        (panel as any).forgetDrawnGraph();
+        (panel as any).renderStartingNode();
+        expect(lastCard().checked).toBeUndefined();
+      });
+
+      it("from the banner over a graph draws nothing", async () => {
+        (panel as any).noGraphShown = false;
+        (panel as any).graphDrawn = true;
+        await (panel as any).handleCommand({
+          command: "lineageBannerAction",
+          args: { action: "tryAgain" },
+        });
+        expect(renders()).toHaveLength(1);
+      });
+    });
+
     it("re-parses the card's project on Try again", async () => {
       await press("tryAgain");
       expect(commands.executeCommand).toHaveBeenCalledWith(
@@ -2681,5 +2840,54 @@ describe("NewLineagePanel — partial-graph notice", () => {
     expect(lastRender().lineageCard.kind).toBe("model-not-parsed");
     expect((panel as any).telemetry.sendTelemetryError).not.toHaveBeenCalled();
     expect((panel as any).errorEpisodes.size).toBe(0);
+  });
+
+  it("opens a left-out model's file in its project after its editor closes", async () => {
+    event = manifest(["stg_orders"], failed(SYNTAX));
+    activate("customers.sql");
+    panel.eventMapChanged(new Map());
+    const open = lastRender().lineageCard.actions[0];
+    expect(open.id).toBe("openFile");
+
+    // The card stays up; with no editor the manifest service has no project.
+    (window as any).activeTextEditor = undefined;
+    (panel as any).queryManifestService.getProject.mockReturnValue(undefined);
+    const showTextDocument = jest.fn();
+    (window as any).showTextDocument = showTextDocument;
+    (panel as any).fileExists = (filePath: string) =>
+      filePath === native("/ws/models/customers.sql");
+    (panel as any).listPackages = () => [];
+
+    await panel.handleCommand({
+      command: "lineageCardAction",
+      args: { kind: "model-not-parsed", action: "openFile", params: open.args },
+    });
+
+    expect(showTextDocument).toHaveBeenCalledWith(
+      { fsPath: native("/ws/models/customers.sql") },
+      expect.objectContaining({ selection: expect.anything() }),
+    );
+    delete (window as any).showTextDocument;
+  });
+  it("drops a Try again's line once a left-out model's card has shown", () => {
+    blocking = { message: BROKEN_REF, category: "manifest-rebuild" };
+    event = manifest(["stg_orders"], failed(SYNTAX));
+    // A Try again on this error ended on it.
+    (panel as any).checkedAgain = {
+      message: BROKEN_REF,
+      root: native("/ws"),
+      at: new Date(),
+    };
+    activate("orders.sql");
+    panel.eventMapChanged(new Map());
+    expect(lastRender().lineageCard.checked).toMatch(/still the same error$/);
+
+    activate("customers.sql");
+    panel.eventMapChanged(new Map());
+    expect(lastRender().lineageCard.kind).toBe("model-not-parsed");
+
+    activate("orders.sql");
+    panel.eventMapChanged(new Map());
+    expect(lastRender().lineageCard.checked).toBeUndefined();
   });
 });

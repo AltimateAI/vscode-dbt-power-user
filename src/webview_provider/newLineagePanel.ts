@@ -173,6 +173,15 @@ export class NewLineagePanel
   private postedBanner: string | undefined;
   private postedBannerKind: string | undefined;
   private reparseAvailable = false;
+  // The error the last Try again ended on, when it was the one it started on,
+  // its project's root, and when it ended. A card for that error of that
+  // project says it was checked again.
+  private checkedAgain:
+    | { message: string; root?: string; at: Date }
+    | undefined;
+  // The project the shown card's error came from. Its buttons act on it after
+  // its editor closes, which leaves the card up.
+  private cardFrom: DBTProject | undefined;
   // The files missing from the manifest the webview's canvas was last drawn
   // from (partialGraphKey), or undefined before a graph is drawn on it.
   private canvasPartialKey: string | undefined;
@@ -331,6 +340,8 @@ export class NewLineagePanel
     this.drawnFrom = undefined;
     this.postedBanner = undefined;
     this.postedBannerKind = undefined;
+    this.checkedAgain = undefined;
+    this.cardFrom = undefined;
     this.canvasPartialKey = undefined;
     this.servedNeighbours.clear();
   }
@@ -493,6 +504,10 @@ export class NewLineagePanel
     const startingNode = this.getStartingNode(resolvedSource);
     this.graphDrawn = startingNode?.node !== undefined;
     this.noGraphShown = !this.graphDrawn;
+    if (this.graphDrawn) {
+      this.checkedAgain = undefined;
+      this.cardFrom = undefined;
+    }
     const project = this.queryManifestService.getProject();
     this.drawnFrom =
       this.graphDrawn && project
@@ -1217,6 +1232,16 @@ export class NewLineagePanel
     const blocking = this.findBlockingDiagnostic();
     this.renderedBlocking = blocking?.message;
     const project = this.queryManifestService.getProject();
+    const kept = this.checkedAgain;
+    if (
+      dropped ||
+      blocking?.message !== kept?.message ||
+      project?.projectRoot.fsPath !== kept?.root
+    ) {
+      // Gone, another error (a left-out model's card names its own file's),
+      // or another project's: the same one coming back is checked anew.
+      this.checkedAgain = undefined;
+    }
     if (blocking) {
       this.reportLineageError(
         blocking.message,
@@ -1230,7 +1255,11 @@ export class NewLineagePanel
         blocking,
       );
     }
-    const card = dropped ?? (blocking && this.buildCard(blocking, project));
+    const card =
+      dropped ??
+      (blocking && this.buildCard(blocking, project, this.checkedAgain?.at));
+    // The card's buttons act on the project it came from.
+    this.cardFrom = card ? project : undefined;
     if (!card) {
       return {
         missingLineageMessage: {
@@ -1251,6 +1280,7 @@ export class NewLineagePanel
   private buildCard(
     blocking: { message: string; category: string },
     project?: DBTProject,
+    checkedAgainAt?: Date,
   ): LineageCard {
     return lineageCard({
       message: blocking.message,
@@ -1260,6 +1290,7 @@ export class NewLineagePanel
       pythonPath: this.safely(() => project?.getPythonPath()),
       profilesPath: this.safely(() => this.profilesPath(project)),
       canReparse: this.reparseAvailable,
+      checkedAgainAt,
     });
   }
 
@@ -1461,7 +1492,9 @@ export class NewLineagePanel
   private async runLineageAction(
     action: StaleGraphActionId | LineageCardActionId,
     params?: { path?: string; line?: number; package?: string },
-    project = this.drawnFrom?.project ?? this.queryManifestService.getProject(),
+    project = this.drawnFrom?.project ??
+      this.cardFrom ??
+      this.queryManifestService.getProject(),
   ) {
     try {
       switch (action) {
@@ -1492,12 +1525,17 @@ export class NewLineagePanel
         case "showProblems":
           await commands.executeCommand("workbench.action.problems.focus");
           return;
-        case "tryAgain":
+        case "tryAgain": {
+          // The project re-parsed, which the banner's graph keeps after its
+          // editor closes.
+          const before = this.findBlockingDiagnostic(project)?.message;
           await commands.executeCommand(
             REPARSE_PROJECT_COMMAND,
             project?.projectRoot,
           );
+          this.noteCheckedAgain(before, project);
           return;
+        }
         case "revealFile":
           await commands.executeCommand(
             "revealInExplorer",
@@ -1550,6 +1588,29 @@ export class NewLineagePanel
           "Could not run the lineage action: " + (error as Error).message,
         ),
       );
+    }
+  }
+
+  // A Try again that ends on the error it started on redraws the card, which
+  // then says so: the error alone looks as if nothing happened.
+  private noteCheckedAgain(before: string | undefined, project?: DBTProject) {
+    const after = this.findBlockingDiagnostic(project)?.message;
+    if (after === undefined || after !== before) {
+      this.checkedAgain = undefined;
+      return;
+    }
+    this.checkedAgain = {
+      message: after,
+      root: project?.projectRoot.fsPath,
+      at: new Date(),
+    };
+    // Drawn now when the panel follows that project. With its editor closed, a
+    // render would show the note to open a file; the card's next render says it.
+    if (
+      this.noGraphShown &&
+      this.queryManifestService.getProject() === project
+    ) {
+      this.renderStartingNode();
     }
   }
 
@@ -1610,11 +1671,14 @@ export class NewLineagePanel
     return this.readProjectName(project.projectRoot.fsPath) ?? loaded;
   }
 
-  private findBlockingDiagnostic():
-    | { message: string; category: string }
-    | undefined {
+  // The active editor's project's, unless another project is given.
+  private findBlockingDiagnostic(
+    project?: DBTProject,
+  ): { message: string; category: string } | undefined {
     try {
-      return this.queryManifestService.getProject()?.getBlockingDiagnostic();
+      return (
+        project ?? this.queryManifestService.getProject()
+      )?.getBlockingDiagnostic();
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       return { message, category: "unknown" };
