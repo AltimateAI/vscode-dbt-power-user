@@ -27,9 +27,9 @@ jobs:
       matrix:
         os: [macos-latest, ubuntu-latest, windows-latest]
         node-version: ["20", "22", "24"]
-        # macOS runners cost the most, so a PR tests macOS on Node 22 only, the
-        # Node VS Code ships; Linux and Windows still cover 20 and 24. Master and
-        # manual runs keep the whole matrix.
+        # GitHub runs only a few macOS jobs at once, so a PR tests macOS on Node 22
+        # only, the Node VS Code ships; Linux and Windows still cover 20 and 24.
+        # Master and manual runs keep the whole matrix.
         exclude: ${{ github.event_name == 'pull_request' && fromJSON('[{"os":"macos-latest","node-version":"20"},{"os":"macos-latest","node-version":"24"}]') || fromJSON('[]') }}
     runs-on: ${{ matrix.os }}
 
