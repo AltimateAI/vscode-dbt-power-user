@@ -300,14 +300,19 @@ export class NewLineagePanel
   // Whether the current manifest gives a different answer for any neighbours
   // the canvas was served. A failed read redraws nothing.
   private servedNeighboursChanged(): boolean {
-    return (
-      this.safely(() =>
-        [...this.servedNeighbours.values()].some(
-          ({ command, table, served }) =>
-            servedTablesKey(this.neighbours(command, table)) !== served,
-        ),
-      ) === true
-    );
+    try {
+      return [...this.servedNeighbours.values()].some(
+        ({ command, table, served }) =>
+          servedTablesKey(this.neighbours(command, table)) !== served,
+      );
+    } catch (error) {
+      this.dbtTerminal.debug(
+        "Lineage:servedNeighboursChanged",
+        "Could not compare the drawn graph's neighbours with the manifest, so the graph is not redrawn",
+        error,
+      );
+      return false;
+    }
   }
 
   // Whether the canvas the neighbours were served to has this node: the
