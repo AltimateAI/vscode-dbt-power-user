@@ -29,6 +29,7 @@ describe("NewLineagePanel", () => {
     // Create a minimal instance by bypassing the constructor DI.
     // We only need the methods under test and the _panel webview stub.
     panel = Object.create(NewLineagePanel.prototype);
+    (panel as any).servedNeighbours = new Map();
 
     // Stub the internal webview panel so postMessage is captured.
     (panel as any)._panel = {
@@ -370,6 +371,7 @@ describe("NewLineagePanel — source YAML rooting", () => {
 
   beforeEach(() => {
     panel = Object.create(NewLineagePanel.prototype);
+    (panel as any).servedNeighbours = new Map();
     (panel as any)._panel = { webview: { postMessage: jest.fn() } };
     (panel as any).altimate = { enabled: jest.fn().mockReturnValue(false) };
     (panel as any).validationProvider = {
@@ -760,6 +762,7 @@ describe("NewLineagePanel — source YAML rooting", () => {
 describe("NewLineagePanel — lineage telemetry", () => {
   let panel: NewLineagePanel;
   let blocking: { message: string; category: string } | undefined;
+  let phase: string;
   let event: any;
   let sendTelemetryEvent: jest.Mock;
   let sendTelemetryError: jest.Mock;
@@ -796,6 +799,7 @@ describe("NewLineagePanel — lineage telemetry", () => {
 
   beforeEach(() => {
     blocking = undefined;
+    phase = "startup";
     event = undefined;
     sendTelemetryEvent = jest.fn();
     sendTelemetryError = jest.fn();
@@ -803,9 +807,13 @@ describe("NewLineagePanel — lineage telemetry", () => {
     // The constructor's field initializers, which Object.create skips.
     Object.assign(panel as any, {
       reportedCardKinds: new Set<string>(),
+      servedNeighbours: new Map(),
       setupToastShown: false,
       dbtProjectContainer: { getProjects: () => [] },
       reportedErrorKinds: new Set<string>(),
+      reportedErrors: new Set<string>(),
+      errorEpisodes: new Map(),
+      reportedRecoveries: new Set<string>(),
       firstErrorAt: undefined,
       renderReported: false,
     });
@@ -820,6 +828,7 @@ describe("NewLineagePanel — lineage telemetry", () => {
       getProject: jest.fn(() => ({
         projectRoot: { fsPath: "/ws" },
         getBlockingDiagnostic: () => blocking,
+        getErrorPhase: () => phase,
         // No manifest file on disk in these tests.
         getManifestPath: () => "/ws/target/manifest.json",
       })),
@@ -859,6 +868,7 @@ describe("NewLineagePanel — lineage telemetry", () => {
       message: DBT_NOT_FOUND,
       errorKind: "dbt_not_found",
       diagnosticCategory: "project-config",
+      errorPhase: "startup",
     });
     // The output channel still logs every render, without telemetry.
     expect((panel as any).dbtTerminal.error).toHaveBeenCalledTimes(5);
@@ -893,6 +903,9 @@ describe("NewLineagePanel — lineage telemetry", () => {
       partialManifest: "false",
       manifestAgeBucket: "none",
       errorKindsBefore: "none",
+      errorKind: "none",
+      diagnosticCategory: "none",
+      errorPhase: "none",
     });
     expect(rendered()[0][2]).toBeUndefined();
     expect(lineageErrors()).toHaveLength(0);
@@ -916,6 +929,9 @@ describe("NewLineagePanel — lineage telemetry", () => {
       partialManifest: "false",
       manifestAgeBucket: "none",
       errorKindsBefore: "dbt_not_found",
+      errorKind: "none",
+      diagnosticCategory: "none",
+      errorPhase: "none",
     });
     expect((rendered()[0][2] as any).msSinceFirstError).toBeGreaterThanOrEqual(
       0,
@@ -983,6 +999,158 @@ describe("NewLineagePanel — lineage telemetry", () => {
       message: "diagnostics unavailable",
       errorKind: "other",
       diagnosticCategory: "unknown",
+      // This project can't say either.
+      errorPhase: "unknown",
+    });
+  });
+
+  it("sends an error kind again when it comes back after the project loaded", () => {
+    blocking = { message: DBT_NOT_FOUND, category: "project-config" };
+    panel.eventMapChanged(new Map());
+    panel.eventMapChanged(new Map());
+    phase = "recheck";
+    panel.eventMapChanged(new Map());
+    panel.eventMapChanged(new Map());
+
+    expect(
+      lineageErrors().map((call) => [
+        (call[2] as any).errorKind,
+        (call[2] as any).errorPhase,
+      ]),
+    ).toEqual([
+      ["dbt_not_found", "startup"],
+      ["dbt_not_found", "recheck"],
+    ]);
+  });
+
+  it("names the error a stale first graph stands under", () => {
+    blocking = { message: MISSING_REF, category: "manifest-rebuild" };
+    event = loadedEvent(3);
+    panel.eventMapChanged(new Map());
+
+    expect(rendered()[0][1]).toMatchObject({
+      staleManifest: "true",
+      errorKindsBefore: "none",
+      errorKind: "missing_reference",
+      diagnosticCategory: "manifest-rebuild",
+      errorPhase: "startup",
+    });
+  });
+
+  describe("lineageRecovered", () => {
+    const recovered = () =>
+      sendTelemetryEvent.mock.calls.filter(
+        (call) => call[0] === "lineageRecovered",
+      );
+
+    it("reports a recovery from a startup error with no graph before it", () => {
+      blocking = { message: DBT_NOT_FOUND, category: "project-config" };
+      panel.eventMapChanged(new Map());
+      expect(recovered()).toHaveLength(0);
+
+      blocking = undefined;
+      event = loadedEvent(12);
+      panel.eventMapChanged(new Map());
+
+      expect(recovered()).toHaveLength(1);
+      expect(recovered()[0][1]).toEqual({
+        errorKind: "dbt_not_found",
+        diagnosticCategory: "project-config",
+        errorPhase: "startup",
+        graphBefore: "none",
+      });
+      expect((recovered()[0][2] as any).msSinceError).toBeGreaterThanOrEqual(0);
+    });
+
+    it("reports a recovery after the window's first graph, which lineageRendered can't", () => {
+      event = loadedEvent(12);
+      panel.eventMapChanged(new Map());
+      // A later check fails; the graph drawn before stays, out of date.
+      phase = "recheck";
+      blocking = { message: MISSING_REF, category: "manifest-rebuild" };
+      panel.eventMapChanged(new Map());
+
+      blocking = undefined;
+      event = loadedEvent(12);
+      panel.eventMapChanged(new Map());
+
+      expect(rendered()).toHaveLength(1);
+      expect(recovered().map((call) => call[1])).toEqual([
+        {
+          errorKind: "missing_reference",
+          diagnosticCategory: "manifest-rebuild",
+          errorPhase: "recheck",
+          graphBefore: "stale",
+        },
+      ]);
+    });
+
+    it("takes the first error of the episode, and its phase", () => {
+      blocking = { message: DBT_NOT_FOUND, category: "project-config" };
+      panel.eventMapChanged(new Map());
+      phase = "recheck";
+      blocking = { message: MISSING_REF, category: "manifest-rebuild" };
+      panel.eventMapChanged(new Map());
+      blocking = undefined;
+      event = loadedEvent(12);
+      panel.eventMapChanged(new Map());
+
+      expect(recovered()[0][1]).toMatchObject({
+        errorKind: "dbt_not_found",
+        errorPhase: "startup",
+      });
+    });
+
+    it("doesn't take the manifest the error showed with for a recovery", () => {
+      blocking = { message: MISSING_REF, category: "manifest-rebuild" };
+      event = loadedEvent(3);
+      panel.eventMapChanged(new Map());
+      // The error clears as a parse starts; a render meanwhile still draws
+      // the old manifest.
+      blocking = undefined;
+      panel.eventMapChanged(new Map());
+      expect(recovered()).toHaveLength(0);
+
+      // The parse ends with a new manifest.
+      event = loadedEvent(3);
+      panel.eventMapChanged(new Map());
+      expect(recovered()).toHaveLength(1);
+      expect((recovered()[0][1] as any).graphBefore).toBe("stale");
+    });
+
+    it("reports one recovery per error kind and phase", () => {
+      for (let i = 0; i < 2; i++) {
+        blocking = { message: DBT_NOT_FOUND, category: "project-config" };
+        event = undefined;
+        panel.eventMapChanged(new Map());
+        blocking = undefined;
+        event = loadedEvent(1);
+        panel.eventMapChanged(new Map());
+      }
+      expect(recovered()).toHaveLength(1);
+    });
+
+    it("keeps each project's errors apart", () => {
+      blocking = { message: DBT_NOT_FOUND, category: "project-config" };
+      panel.eventMapChanged(new Map());
+
+      // A graph of another, healthy project of the window.
+      const getProject = (panel as any).queryManifestService.getProject;
+      (panel as any).queryManifestService.getProject = jest.fn(() => ({
+        projectRoot: { fsPath: "/other" },
+        getBlockingDiagnostic: () => undefined,
+        getErrorPhase: () => "startup",
+        getManifestPath: () => "/other/target/manifest.json",
+      }));
+      event = loadedEvent(1);
+      panel.eventMapChanged(new Map());
+      expect(recovered()).toHaveLength(0);
+
+      (panel as any).queryManifestService.getProject = getProject;
+      blocking = undefined;
+      event = loadedEvent(1);
+      panel.eventMapChanged(new Map());
+      expect(recovered()).toHaveLength(1);
     });
   });
 
@@ -1041,9 +1209,13 @@ describe("NewLineagePanel — stale-graph banner", () => {
     panel = Object.create(NewLineagePanel.prototype);
     Object.assign(panel as any, {
       reportedCardKinds: new Set<string>(),
+      servedNeighbours: new Map(),
       setupToastShown: false,
       dbtProjectContainer: { getProjects: () => [] },
       reportedErrorKinds: new Set<string>(),
+      reportedErrors: new Set<string>(),
+      errorEpisodes: new Map(),
+      reportedRecoveries: new Set<string>(),
       renderReported: false,
       graphDrawn: false,
       postedBanner: undefined,
@@ -1346,6 +1518,88 @@ describe("NewLineagePanel — stale-graph banner", () => {
     ]);
   });
 
+  it("starts an error episode when the banner appears over a graph, and reports its recovery", () => {
+    jest.useFakeTimers();
+    event = graphEvent();
+    panel.eventMapChanged(new Map());
+
+    // A mid-session break, seen only through the banner: no render under it.
+    blocking = { message: MISSING_REF, category: "manifest-rebuild" };
+    panel.changedDiagnostics();
+    jest.advanceTimersByTime(250);
+    blocking = undefined;
+    panel.changedDiagnostics();
+    jest.advanceTimersByTime(250);
+    expect(posted("render")).toHaveLength(1);
+
+    // The parse after the fix draws a new manifest.
+    event = graphEvent();
+    panel.eventMapChanged(new Map());
+
+    const sendTelemetryEvent = (panel as any).telemetry
+      .sendTelemetryEvent as jest.Mock;
+    const recovered = sendTelemetryEvent.mock.calls.filter(
+      (call) => call[0] === "lineageRecovered",
+    );
+    expect(recovered.map((call) => call[1])).toEqual([
+      {
+        errorKind: "missing_reference",
+        diagnosticCategory: "manifest-rebuild",
+        // This project doesn't say.
+        errorPhase: "unknown",
+        graphBefore: "stale",
+      },
+    ]);
+  });
+
+  it("reports the chip's buttons as the card's are, with the chip's kind", async () => {
+    jest.useFakeTimers();
+    event = graphEvent();
+    panel.eventMapChanged(new Map());
+    blocking = { message: MISSING_REF, category: "manifest-rebuild" };
+    panel.changedDiagnostics();
+    jest.advanceTimersByTime(250);
+
+    await panel.handleCommand({
+      command: "lineageBannerAction",
+      args: { action: "showProblems" },
+    });
+
+    const sendTelemetryEvent = (panel as any).telemetry
+      .sendTelemetryEvent as jest.Mock;
+    expect(
+      sendTelemetryEvent.mock.calls.filter(
+        (call) => call[0] === "lineageAction",
+      ),
+    ).toEqual([
+      [
+        "lineageAction",
+        {
+          kind: "stale-graph-midsession",
+          action: "showProblems",
+          from: "banner",
+        },
+      ],
+    ]);
+  });
+
+  it("still runs the chip's button when its report fails", async () => {
+    (panel as any).telemetry.sendTelemetryEvent = jest.fn(() => {
+      throw new Error("reporter failed");
+    });
+    const executeCommand = commands.executeCommand as jest.Mock;
+    executeCommand.mockClear();
+
+    await panel.handleCommand({
+      command: "lineageBannerAction",
+      args: { action: "showProblems" },
+    });
+
+    expect(executeCommand.mock.calls).toEqual([
+      ["workbench.action.problems.focus"],
+    ]);
+  });
+
   it("runs the banner's buttons", async () => {
     const showTextDocument = jest.fn();
     (window as any).showTextDocument = showTextDocument;
@@ -1579,7 +1833,11 @@ describe("NewLineagePanel — state card", () => {
     panel = Object.create(NewLineagePanel.prototype);
     Object.assign(panel as any, {
       reportedCardKinds: new Set<string>(),
+      servedNeighbours: new Map(),
       reportedErrorKinds: new Set<string>(),
+      reportedErrors: new Set<string>(),
+      errorEpisodes: new Map(),
+      reportedRecoveries: new Set<string>(),
       setupToastShown: false,
       rebuildInProgress: false,
       renderReported: false,
@@ -1951,6 +2209,165 @@ describe("NewLineagePanel — state card", () => {
       expect(commands.executeCommand).not.toHaveBeenCalled();
     });
 
+    describe("a Try again that ends", () => {
+      const ENV_VAR = "Env var required but not provided: 'SCHEMA'";
+      // The re-parse leaves `after` standing.
+      const tryAgain = async (after: typeof blocking) => {
+        (commands.executeCommand as jest.Mock).mockImplementationOnce(
+          async () => {
+            blocking = after;
+          },
+        );
+        await press("tryAgain");
+      };
+      const lastCard = () => {
+        const all = renders();
+        return all[all.length - 1]?.args.lineageCard;
+      };
+
+      beforeEach(() => {
+        blocking = { message: ENV_VAR, category: "project-config" };
+        (panel as any).renderStartingNode();
+      });
+
+      it("on the error it started on draws the card again, saying so", async () => {
+        await tryAgain({ message: ENV_VAR, category: "project-config" });
+        expect(renders()).toHaveLength(2);
+        expect(lastCard().checked).toMatch(
+          /^Checked again at .+: still the same error$/,
+        );
+        expect(lastCard().kind).toBe("env-var");
+      });
+
+      it("on another error leaves that error's card without the line", async () => {
+        await tryAgain({ message: PROFILE, category: "project-config" });
+        // The diagnostics change draws the new card.
+        (panel as any).renderStartingNode();
+        expect(lastCard().kind).toBe("profile-not-found");
+        expect(lastCard().checked).toBeUndefined();
+      });
+
+      it("with no error draws nothing itself", async () => {
+        await tryAgain(undefined);
+        expect(renders()).toHaveLength(1);
+      });
+
+      it("on the same error says it only until another error shows", async () => {
+        await tryAgain({ message: ENV_VAR, category: "project-config" });
+        blocking = { message: PROFILE, category: "project-config" };
+        (panel as any).renderStartingNode();
+        blocking = { message: ENV_VAR, category: "project-config" };
+        (panel as any).renderStartingNode();
+        expect(lastCard().checked).toBeUndefined();
+      });
+
+      it("on the same error says it only until a graph is drawn", async () => {
+        await tryAgain({ message: ENV_VAR, category: "project-config" });
+        (panel as any).getStartingNode = () => ({ node: {}, aiEnabled: false });
+        (panel as any).getStaleGraphBanner = () => undefined;
+        (panel as any).reportLineageRendered = () => {};
+        (panel as any).renderStartingNode();
+        delete (panel as any).getStartingNode;
+        (panel as any).renderStartingNode();
+        expect(lastCard().checked).toBeUndefined();
+      });
+
+      it("from the banner, after the graph's editor closed, keeps the re-parsed project's error", async () => {
+        (panel as any).noGraphShown = false;
+        (panel as any).graphDrawn = true;
+        (panel as any).drawnFrom = { project };
+        // No active editor: the manifest service has no project.
+        (panel as any).queryManifestService.getProject.mockReturnValue(
+          undefined,
+        );
+        await (panel as any).handleCommand({
+          command: "lineageBannerAction",
+          args: { action: "tryAgain" },
+        });
+        expect(commands.executeCommand).toHaveBeenCalledWith(
+          REPARSE_PROJECT_COMMAND,
+          project.projectRoot,
+        );
+        (panel as any).queryManifestService.getProject.mockReturnValue(project);
+        (panel as any).renderStartingNode();
+        expect(lastCard().checked).toMatch(/still the same error$/);
+      });
+
+      it("from a card whose editor closed keeps the card's project's error", async () => {
+        // The card stays up; with no editor the manifest service has no project.
+        (panel as any).queryManifestService.getProject.mockReturnValue(
+          undefined,
+        );
+        await press("tryAgain");
+        expect(commands.executeCommand).toHaveBeenCalledWith(
+          REPARSE_PROJECT_COMMAND,
+          project.projectRoot,
+        );
+        // Not drawn now: it would be the note to open a file.
+        expect(renders()).toHaveLength(1);
+        (panel as any).queryManifestService.getProject.mockReturnValue(project);
+        (panel as any).renderStartingNode();
+        expect(lastCard().checked).toMatch(/still the same error$/);
+      });
+
+      it("on the same error keeps the line through the setup toast for another project", async () => {
+        await tryAgain({ message: ENV_VAR, category: "project-config" });
+        const other = {
+          ...project,
+          projectRoot: { fsPath: "/other" },
+          getBlockingDiagnostic: () => ({
+            message: PROFILE,
+            category: "project-config",
+          }),
+        };
+        (panel as any).dbtProjectContainer = {
+          getProjects: () => [other, project],
+        };
+        (window as any).showWarningMessage = jest.fn(() => Promise.resolve());
+        (panel as any).showSetupToast();
+        expect(window.showWarningMessage).toHaveBeenCalled();
+        (panel as any).renderStartingNode();
+        expect(lastCard().checked).toMatch(/still the same error$/);
+      });
+
+      it("on the same error says it only until the error goes away", async () => {
+        await tryAgain({ message: ENV_VAR, category: "project-config" });
+        blocking = undefined;
+        (panel as any).renderStartingNode();
+        blocking = { message: ENV_VAR, category: "project-config" };
+        (panel as any).renderStartingNode();
+        expect(lastCard().checked).toBeUndefined();
+      });
+
+      it("on the same error doesn't say it on another project's card with the same error", async () => {
+        await tryAgain({ message: ENV_VAR, category: "project-config" });
+        (panel as any).queryManifestService.getProject.mockReturnValue({
+          ...project,
+          projectRoot: { fsPath: "/other" },
+        });
+        (panel as any).renderStartingNode();
+        expect(lastCard().kind).toBe("env-var");
+        expect(lastCard().checked).toBeUndefined();
+      });
+
+      it("on the same error says it only until the view closes", async () => {
+        await tryAgain({ message: ENV_VAR, category: "project-config" });
+        (panel as any).forgetDrawnGraph();
+        (panel as any).renderStartingNode();
+        expect(lastCard().checked).toBeUndefined();
+      });
+
+      it("from the banner over a graph draws nothing", async () => {
+        (panel as any).noGraphShown = false;
+        (panel as any).graphDrawn = true;
+        await (panel as any).handleCommand({
+          command: "lineageBannerAction",
+          args: { action: "tryAgain" },
+        });
+        expect(renders()).toHaveLength(1);
+      });
+    });
+
     it("re-parses the card's project on Try again", async () => {
       await press("tryAgain");
       expect(commands.executeCommand).toHaveBeenCalledWith(
@@ -2036,6 +2453,10 @@ describe("NewLineagePanel — partial-graph notice", () => {
       .map((call) => call[0] as { command: string; args: any })
       .filter((message) => message.command === command);
   const lastRender = () => posted("render").slice(-1)[0].args;
+  const recovered = () =>
+    sendTelemetryEvent.mock.calls
+      .filter((call) => call[0] === "lineageRecovered")
+      .map((call) => call[1]);
   const activate = (file: string) => {
     (window as any).activeTextEditor = {
       document: {
@@ -2053,7 +2474,11 @@ describe("NewLineagePanel — partial-graph notice", () => {
     panel = Object.create(NewLineagePanel.prototype);
     Object.assign(panel as any, {
       reportedCardKinds: new Set<string>(),
+      servedNeighbours: new Map(),
       reportedErrorKinds: new Set<string>(),
+      reportedErrors: new Set<string>(),
+      errorEpisodes: new Map(),
+      reportedRecoveries: new Set<string>(),
       setupToastShown: false,
       dbtProjectContainer: { getProjects: () => [] },
       renderReported: false,
@@ -2190,6 +2615,138 @@ describe("NewLineagePanel — partial-graph notice", () => {
     expect(lastRender().redraw).toBeUndefined();
   });
 
+  describe("a new manifest that moves the edges of a drawn node", () => {
+    // The project's refs: each node's parents. A neighbours answer lists each
+    // table with the counts its node shows on the canvas.
+    let parents: Record<string, string[]>;
+    const children = (key: string) =>
+      Object.keys(parents).filter((child) => parents[child].includes(key));
+    const table = (key: string) => ({
+      table: key,
+      upstreamCount: (parents[key] ?? []).length,
+      downstreamCount: children(key).length,
+    });
+    // The canvas asks for a node's neighbours, as the graph does when it draws
+    // or expands one.
+    const ask = (command: "upstreamTables" | "downstreamTables", key: string) =>
+      panel.handleCommand({
+        command,
+        args: { id: key, params: { table: key } },
+      });
+    const reparse = () => {
+      event = manifest(["stg_orders", "orders", "customers", "payments"]);
+      panel.eventMapChanged(new Map());
+    };
+
+    beforeEach(async () => {
+      parents = {
+        "seed.p.raw_orders": [],
+        "model.p.stg_customers": [],
+        "model.p.stg_orders": ["seed.p.raw_orders"],
+        "model.p.customers": ["model.p.stg_customers", "model.p.stg_orders"],
+        "model.p.orders": ["model.p.stg_orders"],
+      };
+      Object.assign((panel as any).dbtLineageService, {
+        getUpstreamTables: ({ table: key }: { table: string }) => ({
+          tables: (parents[key] ?? []).map(table),
+        }),
+        getDownstreamTables: ({ table: key }: { table: string }) => ({
+          tables: children(key).map(table),
+        }),
+      });
+      (panel as any).terminal = { debug: jest.fn() };
+      jest
+        .spyOn(panel as any, "changedActiveColorTheme")
+        .mockImplementation(() => {});
+      // stg_orders is drawn with its neighbours: raw_orders, customers, orders.
+      reparse();
+      await ask("upstreamTables", "model.p.stg_orders");
+      await ask("downstreamTables", "model.p.stg_orders");
+    });
+
+    it("redraws when a clean parse moves a drawn model's ref, then draws the new canvas as is", async () => {
+      // orders.sql now reads stg_customers instead of stg_orders.
+      parents["model.p.orders"] = ["model.p.stg_customers"];
+      reparse();
+      expect(lastRender().redraw).toBe(true);
+      expect(lastRender().node).toEqual({ table: "model.p.stg_orders" });
+
+      // The remounted graph asks for its graph and its neighbours again.
+      panel.init();
+      expect(lastRender().redraw).toBeUndefined();
+      await ask("upstreamTables", "model.p.stg_orders");
+      await ask("downstreamTables", "model.p.stg_orders");
+      reparse();
+      expect(lastRender().redraw).toBeUndefined();
+    });
+
+    it("redraws when a drawn neighbour's count changes", () => {
+      // A new model reads customers, which is drawn with no children.
+      parents["model.p.payments"] = ["model.p.customers"];
+      reparse();
+      expect(lastRender().redraw).toBe(true);
+    });
+
+    it("keeps the canvas when the served neighbours are as they were", () => {
+      reparse();
+      expect(lastRender().redraw).toBeUndefined();
+      // A ref change away from the drawn nodes keeps it too.
+      parents["model.p.payments"] = ["model.p.stg_customers"];
+      reparse();
+      expect(lastRender().redraw).toBeUndefined();
+    });
+
+    it("forgets the neighbours it served when the graph asks for a new canvas", async () => {
+      // The graph's Reset clears its canvas and asks again.
+      panel.init();
+      parents["model.p.orders"] = ["model.p.stg_customers"];
+      reparse();
+      expect(lastRender().redraw).toBeUndefined();
+
+      // So does a view that is closed and opened again.
+      await ask("downstreamTables", "model.p.stg_orders");
+      (panel as any).forgetDrawnGraph();
+      parents["model.p.orders"] = ["model.p.stg_orders"];
+      reparse();
+      expect(lastRender().redraw).toBeUndefined();
+    });
+
+    it("leaves a starting node off the canvas to the webview, which draws it on a new one", () => {
+      activate("payments.sql");
+      parents["model.p.orders"] = ["model.p.stg_customers"];
+      reparse();
+      expect(lastRender().node).toEqual({ table: "model.p.payments" });
+      expect(lastRender().redraw).toBeUndefined();
+      // That canvas was served nothing yet: stg_orders' change is no reason to redraw it.
+      parents["model.p.orders"] = ["model.p.stg_orders"];
+      reparse();
+      expect(lastRender().redraw).toBeUndefined();
+    });
+
+    it("redraws when the starting node is a drawn neighbour whose edges moved", () => {
+      // orders is on stg_orders' canvas, so the webview keeps that canvas for it.
+      activate("orders.sql");
+      parents["model.p.orders"] = ["model.p.stg_customers"];
+      reparse();
+      expect(lastRender().node).toEqual({ table: "model.p.orders" });
+      expect(lastRender().redraw).toBe(true);
+    });
+
+    it("redraws nothing, and still renders, when the comparison fails", () => {
+      Object.assign((panel as any).dbtLineageService, {
+        getUpstreamTables: () => {
+          throw new Error("no manifest");
+        },
+      });
+      parents["model.p.orders"] = ["model.p.stg_customers"];
+      const rendered = posted("render").length;
+      reparse();
+      expect(posted("render").length).toBeGreaterThan(rendered);
+      expect(lastRender().node).toEqual({ table: "model.p.stg_orders" });
+      expect(lastRender().redraw).toBeUndefined();
+    });
+  });
+
   it("says the active model is missing because its own file failed to parse", () => {
     blocking = { message: SYNTAX, category: "manifest-rebuild" };
     event = manifest(["stg_orders"], failed(SYNTAX));
@@ -2232,5 +2789,105 @@ describe("NewLineagePanel — partial-graph notice", () => {
       }),
       undefined,
     );
+  });
+
+  it("reports no recovery while the partial notice shows, and one when a clean parse ends it", () => {
+    blocking = { message: BROKEN_REF, category: "manifest-rebuild" };
+    event = manifest(["stg_orders"], failed(BROKEN_REF));
+    panel.eventMapChanged(new Map());
+
+    // The diagnostics clear, and the next parse still leaves a file out.
+    blocking = undefined;
+    event = manifest(["stg_orders"], failed(SYNTAX));
+    panel.eventMapChanged(new Map());
+    expect(lastRender().lineageBanner.id).toBe("partial-graph");
+    expect(recovered()).toEqual([]);
+
+    event = manifest(["stg_orders"]);
+    panel.eventMapChanged(new Map());
+    expect(lastRender().lineageBanner).toBeUndefined();
+    expect(recovered()).toEqual([
+      expect.objectContaining({
+        diagnosticCategory: "manifest-rebuild",
+        graphBefore: "stale",
+      }),
+    ]);
+  });
+
+  it("counts the partial notice as an error shown when the error comes after the graph", () => {
+    jest.useFakeTimers();
+    event = manifest(["stg_orders"], failed(BROKEN_REF));
+    panel.eventMapChanged(new Map());
+
+    blocking = { message: BROKEN_REF, category: "manifest-rebuild" };
+    panel.changedDiagnostics();
+    jest.advanceTimersByTime(250);
+    expect(posted("lineageBanner")).toHaveLength(0);
+
+    blocking = undefined;
+    event = manifest(["stg_orders"]);
+    panel.eventMapChanged(new Map());
+    expect(recovered()).toEqual([
+      expect.objectContaining({ graphBefore: "stale" }),
+    ]);
+  });
+
+  it("shows a left-out model's card with no error standing, and reports no error for it", () => {
+    event = manifest(["stg_orders"], failed(SYNTAX));
+    activate("customers.sql");
+    panel.eventMapChanged(new Map());
+
+    expect(lastRender().lineageCard.kind).toBe("model-not-parsed");
+    expect((panel as any).telemetry.sendTelemetryError).not.toHaveBeenCalled();
+    expect((panel as any).errorEpisodes.size).toBe(0);
+  });
+
+  it("opens a left-out model's file in its project after its editor closes", async () => {
+    event = manifest(["stg_orders"], failed(SYNTAX));
+    activate("customers.sql");
+    panel.eventMapChanged(new Map());
+    const open = lastRender().lineageCard.actions[0];
+    expect(open.id).toBe("openFile");
+
+    // The card stays up; with no editor the manifest service has no project.
+    (window as any).activeTextEditor = undefined;
+    (panel as any).queryManifestService.getProject.mockReturnValue(undefined);
+    const showTextDocument = jest.fn();
+    (window as any).showTextDocument = showTextDocument;
+    (panel as any).fileExists = (filePath: string) =>
+      filePath === native("/ws/models/customers.sql");
+    (panel as any).listPackages = () => [];
+
+    await panel.handleCommand({
+      command: "lineageCardAction",
+      args: { kind: "model-not-parsed", action: "openFile", params: open.args },
+    });
+
+    expect(showTextDocument).toHaveBeenCalledWith(
+      { fsPath: native("/ws/models/customers.sql") },
+      expect.objectContaining({ selection: expect.anything() }),
+    );
+    delete (window as any).showTextDocument;
+  });
+  it("drops a Try again's line once a left-out model's card has shown", () => {
+    blocking = { message: BROKEN_REF, category: "manifest-rebuild" };
+    event = manifest(["stg_orders"], failed(SYNTAX));
+    // A Try again on this error ended on it.
+    (panel as any).checkedAgain = {
+      message: BROKEN_REF,
+      root: native("/ws"),
+      at: new Date(),
+    };
+    activate("orders.sql");
+    panel.eventMapChanged(new Map());
+    expect(lastRender().lineageCard.checked).toMatch(/still the same error$/);
+
+    activate("customers.sql");
+    panel.eventMapChanged(new Map());
+    expect(lastRender().lineageCard.kind).toBe("model-not-parsed");
+
+    activate("orders.sql");
+    panel.eventMapChanged(new Map());
+    expect(lastRender().lineageCard.checked).toBeUndefined();
   });
 });

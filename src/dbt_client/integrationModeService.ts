@@ -542,6 +542,8 @@ export class IntegrationModeService {
   private globalState?: Memento;
   /** The trial parse running in this window, for a "fusionTrial" hold. */
   private trial?: WindowTrial;
+  /** The window is closing. */
+  private disposed = false;
   /** Writing the record in the user's home failed in this window: not tried again. */
   private dbtCoreRecordFailed = false;
 
@@ -868,6 +870,10 @@ export class IntegrationModeService {
         signal: controller.signal,
       })
       .then(async (result: FusionTrialResult) => {
+        // The window closed: nothing to remember, show or send.
+        if (this.disposed) {
+          return undefined;
+        }
         // dbt Core working in this window cancels the trial, even one whose
         // parse had already finished: nothing is remembered or shown then.
         const outcome = controller.signal.aborted ? "canceled" : result.outcome;
@@ -922,6 +928,21 @@ export class IntegrationModeService {
         return undefined;
       });
     this.trial = entry;
+  }
+
+  /**
+   * The window is closing: stops its trial, which then isn't remembered,
+   * shown or sent. Resolves once the trial has finished: its run killed and
+   * its scratch folder removed. Never rejects.
+   */
+  async stopTrial(): Promise<void> {
+    this.disposed = true;
+    this.trial?.controller.abort();
+    await this.trial?.done;
+  }
+
+  dispose(): void {
+    void this.stopTrial();
   }
 
   /**
