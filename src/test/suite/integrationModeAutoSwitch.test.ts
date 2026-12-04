@@ -2,12 +2,32 @@ import type {
   PythonDbtCore,
   PythonDbtCoreUnknownReason,
 } from "@altimateai/dbt-integration";
-import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "fs";
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+} from "@jest/globals";
+import { execFileSync } from "child_process";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "fs";
 import { tmpdir } from "os";
 import * as path from "path";
 import { commands, ConfigurationTarget, Uri, window, workspace } from "vscode";
 import { DBTClient } from "../../dbt_client";
+import * as dbtCoreEvidence from "../../dbt_client/dbtCoreEvidence";
 import type { FusionTrialResult } from "../../dbt_client/fusionTrial";
 import {
   DbtCoreCheck,
@@ -27,6 +47,7 @@ import {
 import {
   AUTO_SWITCH_NOTIFIED_KEY,
   DBT_CORE_WORKED_KEY,
+  dbtCoreImportErrorKind,
   FUSION_TRIAL_KEY,
   IntegrationModeService,
   PARSE_FAILED_OFFERED_KEY,
@@ -92,6 +113,16 @@ afterEach(() => {
   });
 });
 
+/**
+ * The record in the user's home: each service gets its own file here unless a
+ * test shares one, so no test reads or writes the real home.
+ */
+const RECORD_ROOT = mkdtempSync(path.join(tmpdir(), "dbt-core-record-"));
+let recordFiles = 0;
+const freshRecordFile = () =>
+  path.join(RECORD_ROOT, String(++recordFiles), "dbt-core-worked.json");
+afterAll(() => rmSync(RECORD_ROOT, { recursive: true, force: true }));
+
 class FakeMemento {
   private values = new Map<string, unknown>();
   keys() {
@@ -148,6 +179,8 @@ function service({
   switchGate = "none" as SwitchGate | "none" | "shipped",
   // What the trial parse returns; "never": it does not finish.
   trial = undefined as FusionTrialResult | "never" | undefined,
+  // The record in the user's home; a fresh, missing file unless given.
+  recordFile = freshRecordFile() as string | (() => string),
 } = {}) {
   const telemetry = {
     sendTelemetryEvent: jest.fn(),
@@ -191,6 +224,7 @@ function service({
     { findBinary, probeDbtCore, findProjectFiles, runTrial } as never,
     probeTimeoutMs,
     switchGate === "shipped" ? undefined : switchGate,
+    typeof recordFile === "string" ? () => recordFile : recordFile,
   );
   return {
     svc,
@@ -748,6 +782,115 @@ describe("IntegrationModeService.notifySwitchHeld", () => {
 // A held window whose dbt Core mode can't start either (no dbt-core) used to
 // get the hold notice and, on top of it, "Please ensure dbt core cli is
 // installed.". Now the hold is that error: one message, the blocker first.
+// A dbt-core install that fails to import used to read only "dbt-core could
+// not be checked". dbt-integration now returns Python's error line.
+describe("a dbt-core install that fails to import", () => {
+  const failedWith = (detail: string): PythonDbtCore => ({
+    importable: false,
+    status: "unknown",
+    reason: "failed",
+    detail,
+  });
+  const PROTOBUF =
+    "ImportError: cannot import name 'builder' from 'google.protobuf.internal' (~/venv/lib/python3.11/site-packages/google/protobuf/internal/__init__.py)";
+
+  it("quotes Python's error line, and sends only its kind", async () => {
+    const { svc, telemetry } = service({ dbtCore: failedWith(PROTOBUF) });
+    await expect(svc.resolve(new FakeMemento() as never)).resolves.toBe("core");
+    expect(telemetry.sendTelemetryEvent).toHaveBeenCalledWith(
+      "dbtIntegrationSwitchHeld",
+      expect.objectContaining({
+        reason: "dbtCoreUnknown",
+        dbtCoreCheck: "failed",
+        dbtCoreImportError: "protobuf",
+      }),
+    );
+    // The line itself, which can name local paths, is never sent.
+    expect(
+      JSON.stringify(telemetry.sendTelemetryEvent.mock.calls),
+    ).not.toContain("google.protobuf.internal");
+    await svc.notifyHeldWithoutDbtCore();
+    expect(
+      (window.showErrorMessage as jest.Mock).mock.calls as unknown[][],
+    ).toEqual([
+      [
+        `Power User didn't switch this window to dbt Fusion 2.0.9 (/home/user/.local/bin/dbt): importing dbt-core in the selected interpreter fails: ${PROTOBUF}. Fix or reinstall dbt-core, select another interpreter, or use dbt Fusion.`,
+        "Install dbt Core",
+        "Select interpreter",
+        "Use dbt Fusion",
+      ],
+    ]);
+  });
+
+  it("offers the reinstall only in the error, where dbt Core mode can't start", async () => {
+    const { svc } = service({ dbtCore: failedWith(PROTOBUF) });
+    await svc.resolve(new FakeMemento() as never);
+    await svc.notifySwitchHeld();
+    expect(shown()[0].slice(1)).toEqual([
+      "Select interpreter",
+      "Use dbt Fusion",
+      "Dismiss",
+    ]);
+  });
+
+  it("ends the line with one full stop", async () => {
+    const { svc } = service({
+      dbtCore: failedWith("TypeError: Descriptors cannot be created directly."),
+    });
+    await svc.resolve(new FakeMemento() as never);
+    await svc.notifySwitchHeld();
+    expect(shown()[0][0]).toContain(
+      "fails: TypeError: Descriptors cannot be created directly. Fix or reinstall",
+    );
+  });
+
+  it("ends a line that ends in several periods with one full stop too", async () => {
+    const { svc } = service({
+      dbtCore: failedWith("ImportError: cannot import name 'x'... "),
+    });
+    await svc.resolve(new FakeMemento() as never);
+    await svc.notifySwitchHeld();
+    expect(shown()[0][0]).toContain("name 'x'. Fix or reinstall");
+  });
+
+  it("keeps the general sentence for a check that could not tell otherwise", async () => {
+    const { svc, telemetry } = service({ dbtCore: unknownBecause("timeout") });
+    await svc.resolve(new FakeMemento() as never);
+    expect(telemetry.sendTelemetryEvent).toHaveBeenCalledWith(
+      "dbtIntegrationSwitchHeld",
+      expect.not.objectContaining({ dbtCoreImportError: expect.anything() }),
+    );
+    await svc.notifySwitchHeld();
+    expect(shown()[0][0]).toMatch(
+      /: dbt-core could not be checked in the selected interpreter\.$/,
+    );
+    // Without Python's line there's nothing to say a reinstall would repair.
+    await svc.notifyHeldWithoutDbtCore();
+    expect(
+      ((window.showErrorMessage as jest.Mock).mock.calls as unknown[][]).map(
+        (call) => call.slice(1),
+      ),
+    ).toEqual([["Select interpreter", "Use dbt Fusion"]]);
+  });
+
+  it.each<[string, string]>([
+    [PROTOBUF, "protobuf"],
+    ["TypeError: Descriptors cannot be created directly.", "protobuf"],
+    [
+      "pydantic.errors.PydanticUserError: `const` is removed, use `Literal` instead",
+      "pydantic",
+    ],
+    [
+      "ImportError: cannot import name 'SerializableType' from 'mashumaro'",
+      "mashumaro",
+    ],
+    ["ModuleNotFoundError: No module named 'agate'", "missingModule"],
+    ["OSError: [Errno 13] Permission denied: '~/venv/lib'", "other"],
+  ])("files %j as %s", (detail, kind) => {
+    expect(dbtCoreImportErrorKind(detail)).toBe(kind);
+  });
+});
+
 describe("IntegrationModeService.notifyHeldWithoutDbtCore", () => {
   const errors = () =>
     (window.showErrorMessage as jest.Mock).mock.calls as unknown[][];
@@ -1278,6 +1421,7 @@ describe("IntegrationModeService.resolve: the dbt-core check", () => {
       sendTelemetryEvent: jest.fn(),
       setTelemetryCustomAttribute: jest.fn(),
     };
+    const recordFile = freshRecordFile();
     const svc = new IntegrationModeService(
       {
         initialize: () => Promise.resolve(),
@@ -1297,6 +1441,9 @@ describe("IntegrationModeService.resolve: the dbt-core check", () => {
         probeDbtCore,
         findProjectFiles: () => Promise.resolve([]),
       } as never,
+      undefined,
+      undefined,
+      () => recordFile,
     );
     const resolving = svc.resolve(new FakeMemento() as never);
     await new Promise((resolve) => setImmediate(resolve));
@@ -2708,6 +2855,23 @@ describe("the safe switch to dbt Fusion", () => {
       ...options,
     });
   const settle = () => new Promise((resolve) => setImmediate(resolve));
+  /** A manifest.json as dbt writes it, `ageMs` old, in the project's `target`. */
+  const manifest = (dbtVersion: string, ageMs = 0, head?: string) => {
+    mkdirSync(path.join(root, "target"), { recursive: true });
+    const file = path.join(root, "target", "manifest.json");
+    writeFileSync(
+      file,
+      head ??
+        `{"metadata": {"dbt_schema_version": "https://schemas.getdbt.com/dbt/manifest/v12.json", "dbt_version": "${dbtVersion}", "generated_at": "2026-11-28T11:40:34.529260Z"}, "nodes": {}}`,
+    );
+    const at = new Date(Date.now() - ageMs);
+    utimesSync(file, at, at);
+  };
+  /** The record in the user's home, as another VS Code build or profile wrote it. */
+  const homeRecord = (file: string, at: number) => {
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify({ dbtCoreWorkedAt: at }));
+  };
   const held = (telemetry: ReturnType<typeof service>["telemetry"]) =>
     (telemetry.sendTelemetryEvent.mock.calls as unknown[][]).find(
       ([name]) => name === "dbtIntegrationSwitchHeld",
@@ -2927,6 +3091,467 @@ describe("the safe switch to dbt Fusion", () => {
         globalState.get<number>(DBT_CORE_WORKED_KEY),
       ).toBeGreaterThanOrEqual(first!);
     });
+
+    describe("from the project's manifest.json", () => {
+      it("holds when dbt Core 1.x wrote it in the last 7 days, with no record and no partial parse file", async () => {
+        manifest("1.12.6", 2 * DAY);
+        const { svc, telemetry, runTrial } = shipped({ trial: parsed() });
+        await expect(
+          svc.resolve(new FakeMemento() as never, new FakeMemento() as never),
+        ).resolves.toBe("core");
+        expect(held(telemetry)).toMatchObject({
+          reason: "dbtCoreRecent",
+          dbtCoreEvidence: "manifest",
+        });
+        expect(runTrial).not.toHaveBeenCalled();
+
+        await svc.notifyHeldWithoutDbtCore();
+        expect(errors()[0][0]).toContain(
+          "dbt Core parsed jaffle in the last 7 days, so the window keeps dbt Core mode.",
+        );
+      });
+
+      it("reads it from the project's target-path", async () => {
+        writeFileSync(
+          path.join(root, "dbt_project.yml"),
+          'name: jaffle\nversion: "1.0"\nprofile: jaffle\ntarget-path: build\n',
+        );
+        mkdirSync(path.join(root, "build"));
+        writeFileSync(
+          path.join(root, "build", "manifest.json"),
+          '{"metadata": {"dbt_schema_version": "v12", "dbt_version": "1.5.12"}}',
+        );
+        const { svc, telemetry } = shipped();
+        await svc.resolve(new FakeMemento() as never);
+        expect(held(telemetry)).toMatchObject({
+          reason: "dbtCoreRecent",
+          dbtCoreEvidence: "manifest",
+        });
+      });
+
+      it("holds when the strings before its dbt_version have escapes", async () => {
+        manifest(
+          "",
+          0,
+          String.raw`{"metadata": {"dbt_schema_version": "https:\/\/schemas.getdbt.com\/dbt\/manifest\/v12.json", "note": "a \"quoted\" word", "dbt_version": "1.11.15"}, "nodes": {}}`,
+        );
+        const { svc, telemetry } = shipped({ trial: "never" });
+        await svc.resolve(
+          new FakeMemento() as never,
+          new FakeMemento() as never,
+        );
+        expect(held(telemetry)).toMatchObject({
+          reason: "dbtCoreRecent",
+          dbtCoreEvidence: "manifest",
+        });
+      });
+
+      it("lets one older than 7 days go to the trial", async () => {
+        manifest("1.12.6", 8 * DAY);
+        const { svc, telemetry, runTrial } = shipped({ trial: "never" });
+        await svc.resolve(
+          new FakeMemento() as never,
+          new FakeMemento() as never,
+        );
+        expect(held(telemetry)).toMatchObject({ reason: "fusionTrial" });
+        expect(runTrial).toHaveBeenCalled();
+      });
+
+      it("doesn't count one dbt Fusion wrote", async () => {
+        manifest("2.0.12");
+        const { svc, telemetry } = shipped({ trial: "never" });
+        await svc.resolve(
+          new FakeMemento() as never,
+          new FakeMemento() as never,
+        );
+        expect(held(telemetry)).toMatchObject({ reason: "fusionTrial" });
+      });
+
+      it.each([
+        ["empty", ""],
+        ["not JSON", "not json at all"],
+        ["cut short", '{"metadata": {"dbt_schema_ver'],
+        ["cut short in its dbt_version", '{"metadata":{"dbt_version":"1.'],
+        ["without a dbt_version", '{"metadata": {"generated_at": "x"}}'],
+        [
+          "with dbt_version only in a nested value",
+          '{"metadata": {"env": {"dbt_version": "1.12.6"}}, "nodes": {}}',
+        ],
+        [
+          "with a garbled value before its dbt_version",
+          '{"metadata":{garbled,"dbt_version":"1.12.6"},"nodes":{}}',
+        ],
+        [
+          "with a value that isn't a string before its dbt_version",
+          '{"metadata": {"n": 1, "dbt_version": "1.12.6"}}',
+        ],
+        [
+          "with metadata after other keys",
+          '{"nodes": {}, "metadata": {"dbt_version": "1.12.6"}}',
+        ],
+        [
+          "with dbt_version past its first 512 bytes",
+          `{"metadata": {"pad": "${"x".repeat(600)}", "dbt_version": "1.12.6"}}`,
+        ],
+      ])("doesn't count one that is %s", async (_case, head) => {
+        manifest("", 0, head);
+        const { svc, telemetry } = shipped({ trial: "never" });
+        await svc.resolve(
+          new FakeMemento() as never,
+          new FakeMemento() as never,
+        );
+        expect(held(telemetry)).toMatchObject({ reason: "fusionTrial" });
+      });
+
+      it("doesn't count a folder named manifest.json, and goes on without one", async () => {
+        mkdirSync(path.join(root, "target", "manifest.json"), {
+          recursive: true,
+        });
+        const { svc, telemetry } = shipped({ trial: "never" });
+        await svc.resolve(
+          new FakeMemento() as never,
+          new FakeMemento() as never,
+        );
+        expect(held(telemetry)).toMatchObject({ reason: "fusionTrial" });
+      });
+
+      (process.platform === "win32" ? it.skip : it)(
+        "doesn't wait on a pipe named manifest.json",
+        async () => {
+          mkdirSync(path.join(root, "target"), { recursive: true });
+          execFileSync("mkfifo", [path.join(root, "target", "manifest.json")]);
+          const { svc, telemetry } = shipped({ trial: "never" });
+          await svc.resolve(
+            new FakeMemento() as never,
+            new FakeMemento() as never,
+          );
+          expect(held(telemetry)).toMatchObject({ reason: "fusionTrial" });
+        },
+      );
+    });
+
+    describe("from the record in the user's home", () => {
+      // A file mode can't keep its owner from reading it on Windows, or root.
+      const unreadable =
+        process.platform === "win32" || process.getuid?.() === 0 ? it.skip : it;
+      // Windows has no pipes in the file system.
+      const withPipes = process.platform === "win32" ? it.skip : it;
+
+      it("holds when another VS Code build or profile recorded dbt Core there", async () => {
+        const recordFile = freshRecordFile();
+        homeRecord(recordFile, Date.now() - DAY);
+        const { svc, telemetry, runTrial } = shipped({
+          recordFile,
+          trial: parsed(),
+        });
+        await svc.resolve(
+          new FakeMemento() as never,
+          new FakeMemento() as never,
+        );
+        expect(held(telemetry)).toMatchObject({
+          reason: "dbtCoreRecent",
+          dbtCoreEvidence: "machineRecord",
+        });
+        expect(runTrial).not.toHaveBeenCalled();
+
+        await svc.notifyHeldWithoutDbtCore();
+        expect(errors()[0][0]).toContain(
+          "dbt Core ran on this machine in the last 7 days, so the window keeps dbt Core mode.",
+        );
+      });
+
+      it("holds on a recent home record when globalState's is older than 7 days", async () => {
+        const recordFile = freshRecordFile();
+        homeRecord(recordFile, Date.now() - DAY);
+        const globalState = new FakeMemento();
+        await globalState.update(DBT_CORE_WORKED_KEY, Date.now() - 8 * DAY);
+        const { svc, telemetry } = shipped({ recordFile });
+        await svc.resolve(new FakeMemento() as never, globalState as never);
+        expect(held(telemetry)).toMatchObject({
+          reason: "dbtCoreRecent",
+          dbtCoreEvidence: "machineRecord",
+        });
+      });
+
+      it("holds on a recent globalState record when the home record is older than 7 days", async () => {
+        const recordFile = freshRecordFile();
+        homeRecord(recordFile, Date.now() - 8 * DAY);
+        const globalState = new FakeMemento();
+        await globalState.update(DBT_CORE_WORKED_KEY, Date.now() - DAY);
+        const { svc, telemetry } = shipped({ recordFile });
+        await svc.resolve(new FakeMemento() as never, globalState as never);
+        expect(held(telemetry)).toMatchObject({
+          reason: "dbtCoreRecent",
+          dbtCoreEvidence: "record",
+        });
+      });
+
+      it("lets the trial go when both records are older than 7 days", async () => {
+        const recordFile = freshRecordFile();
+        homeRecord(recordFile, Date.now() - 9 * DAY);
+        const globalState = new FakeMemento();
+        await globalState.update(DBT_CORE_WORKED_KEY, Date.now() - 8 * DAY);
+        const { svc, telemetry } = shipped({ recordFile, trial: "never" });
+        await svc.resolve(new FakeMemento() as never, globalState as never);
+        expect(held(telemetry)).toMatchObject({ reason: "fusionTrial" });
+      });
+
+      it.each([
+        ["not JSON", "{dbtCoreWorkedAt: "],
+        ["without the time", '{"other": 1}'],
+        ["with a time that isn't a number", '{"dbtCoreWorkedAt": "yesterday"}'],
+        ["JSON null", "null"],
+        [
+          "too big to be a record",
+          `{"pad": "${"x".repeat(300)}", "dbtCoreWorkedAt": ${Date.now()}}`,
+        ],
+        [
+          "a record padded past 256 bytes",
+          JSON.stringify({ dbtCoreWorkedAt: Date.now() }).padEnd(300, " "),
+        ],
+      ])("goes on as without one when it is %s", async (_case, text) => {
+        const recordFile = freshRecordFile();
+        mkdirSync(path.dirname(recordFile), { recursive: true });
+        writeFileSync(recordFile, text);
+        const { svc, telemetry } = shipped({ recordFile, trial: "never" });
+        await svc.resolve(
+          new FakeMemento() as never,
+          new FakeMemento() as never,
+        );
+        expect(held(telemetry)).toMatchObject({ reason: "fusionTrial" });
+      });
+
+      it("goes on as without one when there is no home", async () => {
+        const { svc, telemetry } = shipped({
+          recordFile: () => {
+            throw new Error("no home directory");
+          },
+          trial: "never",
+        });
+        await expect(
+          svc.resolve(new FakeMemento() as never, new FakeMemento() as never),
+        ).resolves.toBe("core");
+        expect(held(telemetry)).toMatchObject({ reason: "fusionTrial" });
+      });
+
+      unreadable("goes on as without one when it can't be read", async () => {
+        const recordFile = freshRecordFile();
+        homeRecord(recordFile, Date.now() - DAY);
+        chmodSync(recordFile, 0o222);
+        const { svc, telemetry } = shipped({ recordFile, trial: "never" });
+        await expect(
+          svc.resolve(new FakeMemento() as never, new FakeMemento() as never),
+        ).resolves.toBe("core");
+        expect(held(telemetry)).toMatchObject({ reason: "fusionTrial" });
+      });
+
+      withPipes("goes on as without one when it is a pipe", async () => {
+        const recordFile = freshRecordFile();
+        mkdirSync(path.dirname(recordFile), { recursive: true });
+        execFileSync("mkfifo", [recordFile]);
+        const { svc, telemetry } = shipped({ recordFile, trial: "never" });
+        await svc.resolve(
+          new FakeMemento() as never,
+          new FakeMemento() as never,
+        );
+        expect(held(telemetry)).toMatchObject({ reason: "fusionTrial" });
+      });
+
+      it("is written by a dbt Core window and holds a window of another build or profile", async () => {
+        const recordFile = freshRecordFile();
+        const core = shipped({ recordFile });
+        await core.svc.resolve(
+          new FakeMemento() as never,
+          new FakeMemento() as never,
+        );
+        const before = Date.now();
+        await core.svc.dbtCoreWorked();
+        const written = JSON.parse(readFileSync(recordFile, "utf8"));
+        expect(written.dbtCoreWorkedAt).toBeGreaterThanOrEqual(before);
+
+        // Its own globalState: another VS Code build or profile.
+        const other = shipped({ recordFile, trial: "never" });
+        await other.svc.resolve(
+          new FakeMemento() as never,
+          new FakeMemento() as never,
+        );
+        expect(held(other.telemetry)).toMatchObject({
+          reason: "dbtCoreRecent",
+          dbtCoreEvidence: "machineRecord",
+        });
+      });
+
+      it("is written at most once an hour, and again after that", async () => {
+        const recordFile = freshRecordFile();
+        const { svc } = shipped({ recordFile });
+        await svc.resolve(
+          new FakeMemento() as never,
+          new FakeMemento() as never,
+        );
+        const tenMinutesAgo = Date.now() - 10 * 60 * 1000;
+        homeRecord(recordFile, tenMinutesAgo);
+        await svc.dbtCoreWorked();
+        expect(JSON.parse(readFileSync(recordFile, "utf8"))).toEqual({
+          dbtCoreWorkedAt: tenMinutesAgo,
+        });
+
+        homeRecord(recordFile, Date.now() - 2 * 60 * 60 * 1000);
+        const before = Date.now();
+        await svc.dbtCoreWorked();
+        expect(
+          JSON.parse(readFileSync(recordFile, "utf8")).dbtCoreWorkedAt,
+        ).toBeGreaterThanOrEqual(before);
+      });
+
+      it("still records in globalState when the home can't be written, counts it once, and doesn't try again", async () => {
+        // A file where the record's folder would go: the folder can't be made.
+        const blocked = mkdtempSync(
+          path.join(tmpdir(), "dbt-core-record-blocked-"),
+        );
+        writeFileSync(path.join(blocked, "dbt-power-user"), "");
+        const recordFile = path.join(
+          blocked,
+          "dbt-power-user",
+          "dbt-core-worked.json",
+        );
+        try {
+          const globalState = new FakeMemento();
+          const { svc, telemetry } = shipped({ recordFile });
+          await svc.resolve(new FakeMemento() as never, globalState as never);
+
+          await expect(svc.dbtCoreWorked()).resolves.toBeUndefined();
+          expect(typeof globalState.get(DBT_CORE_WORKED_KEY)).toBe("number");
+          expect(telemetry.sendTelemetryError).toHaveBeenCalledTimes(1);
+          expect(telemetry.sendTelemetryError).toHaveBeenCalledWith(
+            "dbtIntegrationDbtCoreRecordError",
+            expect.anything(),
+          );
+
+          // Unblocked: a window that tried again would now write the record.
+          rmSync(path.join(blocked, "dbt-power-user"));
+          await globalState.update(DBT_CORE_WORKED_KEY, undefined);
+          await svc.dbtCoreWorked();
+          expect(typeof globalState.get(DBT_CORE_WORKED_KEY)).toBe("number");
+          expect(telemetry.sendTelemetryError).toHaveBeenCalledTimes(1);
+          expect(existsSync(recordFile)).toBe(false);
+        } finally {
+          rmSync(blocked, { recursive: true, force: true });
+        }
+      });
+
+      withPipes(
+        "counts a pipe where the record goes once, and still records in globalState",
+        async () => {
+          const recordFile = freshRecordFile();
+          mkdirSync(path.dirname(recordFile), { recursive: true });
+          execFileSync("mkfifo", [recordFile]);
+          const globalState = new FakeMemento();
+          const { svc, telemetry } = shipped({ recordFile });
+          await svc.resolve(new FakeMemento() as never, globalState as never);
+
+          // Writing to the pipe would wait for a reader that never comes.
+          await expect(svc.dbtCoreWorked()).resolves.toBeUndefined();
+          expect(typeof globalState.get(DBT_CORE_WORKED_KEY)).toBe("number");
+          expect(telemetry.sendTelemetryError).toHaveBeenCalledTimes(1);
+          expect(telemetry.sendTelemetryError).toHaveBeenCalledWith(
+            "dbtIntegrationDbtCoreRecordError",
+            expect.anything(),
+          );
+          expect(lstatSync(recordFile).isFIFO()).toBe(true);
+        },
+      );
+
+      it("records in globalState while the home write hasn't finished", async () => {
+        const write = jest
+          .spyOn(dbtCoreEvidence, "writeDbtCoreRecord")
+          .mockReturnValue(new Promise<void>(() => {}));
+        try {
+          const globalState = new FakeMemento();
+          const { svc } = shipped({ recordFile: freshRecordFile() });
+          await svc.resolve(new FakeMemento() as never, globalState as never);
+          void svc.dbtCoreWorked();
+          await new Promise((resolve) => setImmediate(resolve));
+          expect(write).toHaveBeenCalledTimes(1);
+          expect(typeof globalState.get(DBT_CORE_WORKED_KEY)).toBe("number");
+        } finally {
+          write.mockRestore();
+        }
+      });
+
+      it("writes over a damaged record, and counts nothing", async () => {
+        const recordFile = freshRecordFile();
+        mkdirSync(path.dirname(recordFile), { recursive: true });
+        writeFileSync(recordFile, '{"dbtCoreWorkedAt": 17');
+        const { svc, telemetry } = shipped({ recordFile });
+        await svc.resolve(
+          new FakeMemento() as never,
+          new FakeMemento() as never,
+        );
+        const before = Date.now();
+        await svc.dbtCoreWorked();
+        expect(
+          JSON.parse(readFileSync(recordFile, "utf8")).dbtCoreWorkedAt,
+        ).toBeGreaterThanOrEqual(before);
+        expect(telemetry.sendTelemetryError).not.toHaveBeenCalled();
+      });
+
+      unreadable(
+        "counts a record it can't read once, leaves it as it is, and still records in globalState",
+        async () => {
+          const recordFile = freshRecordFile();
+          homeRecord(recordFile, Date.now() - 2 * 60 * 60 * 1000);
+          const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+          utimesSync(recordFile, old, old);
+          chmodSync(recordFile, 0o222);
+          const globalState = new FakeMemento();
+          const { svc, telemetry } = shipped({ recordFile });
+          await svc.resolve(new FakeMemento() as never, globalState as never);
+
+          await expect(svc.dbtCoreWorked()).resolves.toBeUndefined();
+          expect(typeof globalState.get(DBT_CORE_WORKED_KEY)).toBe("number");
+          await globalState.update(DBT_CORE_WORKED_KEY, undefined);
+          await svc.dbtCoreWorked();
+          expect(typeof globalState.get(DBT_CORE_WORKED_KEY)).toBe("number");
+          expect(telemetry.sendTelemetryError).toHaveBeenCalledTimes(1);
+          expect(telemetry.sendTelemetryError).toHaveBeenCalledWith(
+            "dbtIntegrationDbtCoreRecordError",
+            expect.anything(),
+          );
+          // Not written over: a write would stamp it with the time now.
+          expect(statSync(recordFile).mtimeMs).toBeLessThan(
+            Date.now() - 60 * 60 * 1000,
+          );
+        },
+      );
+
+      it("still records in globalState when there is no home", async () => {
+        const globalState = new FakeMemento();
+        const { svc, telemetry } = shipped({
+          recordFile: () => {
+            throw new Error("no home directory");
+          },
+        });
+        await svc.resolve(new FakeMemento() as never, globalState as never);
+        await expect(svc.dbtCoreWorked()).resolves.toBeUndefined();
+        expect(typeof globalState.get(DBT_CORE_WORKED_KEY)).toBe("number");
+        expect(telemetry.sendTelemetryError).toHaveBeenCalledWith(
+          "dbtIntegrationDbtCoreRecordError",
+          expect.anything(),
+        );
+      });
+
+      it("is written even when the globalState write fails", async () => {
+        const recordFile = freshRecordFile();
+        const globalState = new FakeMemento();
+        globalState.update = () => Promise.reject(new Error("storage closed"));
+        const { svc } = shipped({ recordFile });
+        await svc.resolve(new FakeMemento() as never, globalState as never);
+        await expect(svc.dbtCoreWorked()).rejects.toThrow("storage closed");
+        expect(
+          JSON.parse(readFileSync(recordFile, "utf8")).dbtCoreWorkedAt,
+        ).toEqual(expect.any(Number));
+      });
+    });
   });
 
   describe("the trial parse", () => {
@@ -3053,6 +3678,98 @@ describe("the safe switch to dbt Fusion", () => {
       );
     });
 
+    describe("when dbt Core worked on the machine while a trial ran", () => {
+      /** A trial that passes when `finish` is called. */
+      const pendingTrial = (
+        runTrial: ReturnType<typeof service>["runTrial"],
+      ) => {
+        let finish: () => void = () => undefined;
+        runTrial.mockImplementationOnce(
+          () =>
+            new Promise<FusionTrialResult>((resolve) => {
+              finish = () => resolve(parsed());
+            }),
+        );
+        return () => finish();
+      };
+
+      it.each([
+        [
+          "another VS Code build or profile recorded it",
+          (recordFile: string) => homeRecord(recordFile, Date.now()),
+          "dbt Core ran on this machine in the last 7 days",
+        ],
+        [
+          "a dbt Core command wrote the project's manifest.json",
+          () => manifest("1.12.6"),
+          "dbt Core parsed jaffle in the last 7 days",
+        ],
+      ])(
+        "says so instead of offering to reload with dbt Fusion: %s",
+        async (_case, coreRan, blocker) => {
+          const recordFile = freshRecordFile();
+          const memento = new FakeMemento();
+          const { svc, runTrial, telemetry } = shipped({ recordFile });
+          const finish = pendingTrial(runTrial);
+          await svc.resolve(memento as never, new FakeMemento() as never);
+          expect(held(telemetry)).toMatchObject({ reason: "fusionTrial" });
+          (window.showErrorMessage as jest.Mock).mockReturnValueOnce(
+            Promise.resolve(undefined),
+          );
+          await expect(svc.notifyHeldWithoutDbtCore()).resolves.toBe(true);
+
+          coreRan(recordFile);
+          finish();
+          await settle();
+
+          expect(shown()).toHaveLength(0);
+          expect(errors()).toEqual([
+            [
+              `Power User didn't switch this window to dbt Fusion 2.0.9 (/home/user/.local/bin/dbt): ${blocker}, so the window keeps dbt Core mode. dbt Core mode needs dbt-core, which the selected Python interpreter does not have.`,
+              "Select interpreter",
+              "Install dbt Core",
+              "Use dbt Fusion",
+            ],
+          ]);
+          expect(telemetry.sendTelemetryEvent).toHaveBeenCalledWith(
+            "dbtIntegrationSwitchHeldAnswer",
+            expect.objectContaining({
+              reason: "dbtCoreRecent",
+              answer: "dismissed",
+              shownAs: "error",
+            }),
+          );
+          // The trial is remembered: the next window checks dbt Core again
+          // before it switches, and holds.
+          expect(memento.get(FUSION_TRIAL_KEY)).toMatchObject({
+            outcome: "parsed",
+          });
+          const next = shipped({ recordFile });
+          await expect(
+            next.svc.resolve(memento as never, new FakeMemento() as never),
+          ).resolves.toBe("core");
+          expect(held(next.telemetry)).toMatchObject({
+            reason: "dbtCoreRecent",
+          });
+        },
+      );
+
+      it("still names dbt Fusion's first error when the trial failed", async () => {
+        const recordFile = freshRecordFile();
+        const { svc } = shipped({ recordFile, trial: failed() });
+        await svc.resolve(
+          new FakeMemento() as never,
+          new FakeMemento() as never,
+        );
+        homeRecord(recordFile, Date.now());
+        await svc.notifyHeldWithoutDbtCore();
+        await settle();
+        expect(errors()[0][0]).toContain(
+          "is on your path, but it couldn't parse jaffle: Environment variable 'DUCKDB_PATH' not found.",
+        );
+      });
+    });
+
     it("names dbt Fusion's first error when the trial fails, where dbt Core mode can't start", async () => {
       const { svc } = shipped({ trial: failed() });
       await svc.resolve(new FakeMemento() as never);
@@ -3097,6 +3814,80 @@ describe("the safe switch to dbt Fusion", () => {
         expect.objectContaining({ outcome: "canceled" }),
         expect.anything(),
       );
+    });
+
+    it("stops the trial when the window closes, and remembers, shows and sends nothing", async () => {
+      const memento = new FakeMemento();
+      const { svc, telemetry, runTrial } = shipped({ trial: "never" });
+      await svc.resolve(memento as never, new FakeMemento() as never);
+      void svc.notifyHeldWithoutDbtCore();
+
+      svc.dispose();
+      await settle();
+
+      expect(runTrial.mock.calls[0][0].signal?.aborted).toBe(true);
+      expect(memento.get(FUSION_TRIAL_KEY)).toBeUndefined();
+      expect(shown()).toHaveLength(0);
+      expect(errors()).toHaveLength(0);
+      expect(telemetry.sendTelemetryEvent).not.toHaveBeenCalledWith(
+        "dbtIntegrationFusionTrial",
+        expect.anything(),
+        expect.anything(),
+      );
+    });
+
+    it("remembers nothing when the window closes before a finished trial is handled", async () => {
+      const memento = new FakeMemento();
+      const { svc, runTrial } = shipped();
+      let finish: (result: FusionTrialResult) => void = () => undefined;
+      // Its parse had already finished, so it ignores the abort.
+      runTrial.mockImplementationOnce(
+        () =>
+          new Promise<FusionTrialResult>((resolve) => {
+            finish = resolve;
+          }),
+      );
+      await svc.resolve(memento as never, new FakeMemento() as never);
+
+      svc.dispose();
+      finish(parsed());
+      await settle();
+
+      expect(memento.get(FUSION_TRIAL_KEY)).toBeUndefined();
+      expect(shown()).toHaveLength(0);
+    });
+
+    it("closes a window without a trial", async () => {
+      const { svc } = shipped();
+      expect(() => svc.dispose()).not.toThrow();
+      await expect(svc.stopTrial()).resolves.toBeUndefined();
+    });
+
+    it("waits for the stopped trial to finish when the window deactivates", async () => {
+      const { svc, runTrial } = shipped();
+      let finish: (result: FusionTrialResult) => void = () => undefined;
+      // Like the trial: on the abort it kills its run and removes its folder,
+      // and only then resolves.
+      runTrial.mockImplementationOnce(
+        (options: { signal?: AbortSignal }) =>
+          new Promise<FusionTrialResult>((resolve) => {
+            finish = resolve;
+            options.signal?.addEventListener("abort", () => undefined);
+          }),
+      );
+      await svc.resolve(new FakeMemento() as never, new FakeMemento() as never);
+
+      let stopped = false;
+      const stopping = svc.stopTrial().then(() => {
+        stopped = true;
+      });
+      await settle();
+      expect(runTrial.mock.calls[0][0].signal?.aborted).toBe(true);
+      expect(stopped).toBe(false);
+
+      finish({ outcome: "canceled", projects: [], durationMs: 5 });
+      await stopping;
+      expect(stopped).toBe(true);
     });
 
     it("remembers and shows nothing when dbt Core works before a finished trial is handled", async () => {

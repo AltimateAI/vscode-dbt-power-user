@@ -77,6 +77,7 @@ import {
   resolveSettingsVariables,
 } from "../utils";
 import { ValidationProvider } from "../validation_provider";
+import { classifyLineageError } from "../webview_provider/lineageTelemetry";
 import { DBTProjectLog } from "./dbtProjectLog";
 import {
   ManifestCacheChangedEvent,
@@ -87,7 +88,7 @@ import {
 import { ProjectConfigChangedEvent } from "./event/projectConfigChangedEvent";
 import { RunResultsEvent } from "./event/runResultsEvent";
 import { getDbtIntegrationMode } from "./integrationMode";
-import { PythonEnvironment } from "./pythonEnvironment";
+import { isInFolder, PythonEnvironment } from "./pythonEnvironment";
 
 /** Telemetry attribute: a dbt-loom config is present, in dbt Fusion mode. */
 const DBT_LOOM_CONFIGURED = "dbtLoomConfigured";
@@ -137,6 +138,12 @@ const isSameFile = (left: string, right: string) => {
     : a === b;
 };
 
+/**
+ * When an error came: at `startup`, before the project loaded in this window, or
+ * at a `recheck`, after it had loaded once.
+ */
+export type ProjectErrorPhase = "startup" | "recheck";
+
 export class DBTProject implements Disposable {
   private _manifestCacheEvent?: ManifestCacheProjectAddedEvent;
   /**
@@ -158,6 +165,16 @@ export class DBTProject implements Disposable {
   // switched at runtime without the setting changing, and the integration this
   // project holds is the one created for that mode.
   private readonly dbtIntegrationMode: string;
+  // Whether the project loaded in this window: a manifest was parsed, not read
+  // from disk, with no error standing. Until then, an error is a startup error.
+  private loaded = false;
+  // While the project check stands failed: since when, and the error it failed on.
+  private failedCheck?: {
+    since: number;
+    errorPhase: ProjectErrorPhase;
+    errorKind: string;
+    diagnosticCategory: string;
+  };
 
   private _onProjectConfigChanged =
     new EventEmitter<ProjectConfigChangedEvent>();
@@ -294,6 +311,8 @@ export class DBTProject implements Disposable {
         const event = new ProjectConfigChangedEvent(this);
         this.stampCloudVariantOnTelemetry();
         this.stampDbtEnvironmentOnTelemetry();
+        // A check that failed without a diagnostic is seen here.
+        this.followProjectCheck();
         this._onProjectConfigChanged.fire(event);
       },
     );
@@ -306,6 +325,10 @@ export class DBTProject implements Disposable {
           `Received rebuildManifestStatusChange event: inProgress=${status.inProgress}`,
         );
         this.noteRebuildStatus(status.inProgress);
+        if (!status.inProgress) {
+          // A failed parse sends no manifest, and still says which parser ran.
+          this.stampDbtEnvironmentOnTelemetry();
+        }
         const event: RebuildManifestStatusChange = {
           project: this,
           inProgress: status.inProgress,
@@ -341,10 +364,12 @@ export class DBTProject implements Disposable {
           staleManifest: (
             parsedManifest as ParsedManifest & { stale?: StaleManifest }
           ).stale,
+          partialManifest: parsedManifest.partial,
         };
         this._manifestCacheEvent = manifestCacheEvent;
         this.stampManifestFreshness();
         this.stampDbtEnvironmentOnTelemetry();
+        this.noteLoaded(manifestCacheEvent.staleManifest);
         this._onManifestChanged.fire({ added: [manifestCacheEvent] });
       },
     );
@@ -375,6 +400,7 @@ export class DBTProject implements Disposable {
           "Received diagnosticsChanged event from dbtIntegrationAdapter",
         );
         this.updateDiagnosticsInProblemsPanel();
+        this.followProjectCheck();
       },
     );
 
@@ -408,9 +434,13 @@ export class DBTProject implements Disposable {
     this.PythonEnvironment.initialize()
       .then(() => {
         this.disposables.push(
-          this.PythonEnvironment.onPythonEnvironmentChanged(() =>
-            this.onPythonEnvironmentChanged(),
-          ),
+          this.PythonEnvironment.onPythonEnvironmentChanged((folder) => {
+            // Another folder's interpreter changed; this project's did not.
+            if (folder && !isInFolder(this.projectRoot.fsPath, folder.fsPath)) {
+              return;
+            }
+            this.onPythonEnvironmentChanged();
+          }),
         );
       })
       .catch((err) => {
@@ -490,10 +520,11 @@ export class DBTProject implements Disposable {
   }
 
   /**
-   * Stamps the detected dbt version, its `major.minor`, the adapter and, in
-   * fusion mode, the Fusion version on every later event. Runs when the
-   * project config is read and after each parse, when the integration has
-   * read the version. Never throws: a value it cannot read is `unknown`.
+   * Stamps the detected dbt version, its `major.minor`, the adapter, the
+   * parser and, in fusion mode, the Fusion version on every later event. Runs
+   * when the project config is read and after each parse, when the
+   * integration has read the version. Never throws: a value it cannot read is
+   * `unknown`.
    */
   private stampDbtEnvironmentOnTelemetry(): void {
     try {
@@ -502,6 +533,11 @@ export class DBTProject implements Disposable {
         mode,
         () => this.getDBTVersion(),
         () => this.dbtProjectIntegration.getAdapterType(),
+        // `getParserStatus` is new after @altimateai/dbt-integration 0.3.22.
+        () =>
+          (
+            this.dbtProjectIntegration as { getParserStatus?: () => unknown }
+          ).getParserStatus?.(),
       );
       for (const [key, value] of Object.entries(properties)) {
         if (value === undefined) {
@@ -2493,9 +2529,10 @@ export class DBTProject implements Disposable {
     }
   }
 
-  /** The interpreter dbt runs in, when the Python extension has one. */
+  /** The interpreter dbt runs in for this project (its workspace folder's),
+   * when there is one. */
   getPythonPath(): string | undefined {
-    return this.PythonEnvironment.pythonPath;
+    return this.PythonEnvironment.getPythonPath(this.projectRoot.fsPath);
   }
 
   /** DBT_PROFILES_DIR as dbt's Python process for this project sees it. */
@@ -2503,6 +2540,82 @@ export class DBTProject implements Disposable {
     return this.PythonEnvironment.getEnvironmentVariables(
       workspace.getWorkspaceFolder(this.projectRoot),
     ).DBT_PROFILES_DIR;
+  }
+
+  /** Whether an error standing now is a startup error or a later one. */
+  getErrorPhase(): ProjectErrorPhase {
+    return this.loaded ? "recheck" : "startup";
+  }
+
+  // A manifest parsed with no error standing is the project's first load; one
+  // read from disk after a failed check, or parsed beside a parse error, is not.
+  private noteLoaded(stale: StaleManifest | undefined): void {
+    if (this.loaded || stale !== undefined) {
+      return;
+    }
+    try {
+      this.loaded =
+        !this.isProjectCheckFailed() &&
+        this.getBlockingDiagnostic() === undefined;
+    } catch (error) {
+      this.terminal.debug(
+        "dbtProject:noteLoaded",
+        "Could not tell whether the project loaded",
+        error,
+      );
+    }
+  }
+
+  // Whether the last project check failed. Older @altimateai/dbt-integration
+  // releases don't say; there a project-config error stands for a failed check.
+  private isProjectCheckFailed(): boolean {
+    const adapter = this.dbtProjectIntegration as {
+      isProjectCheckFailed?: () => boolean;
+    };
+    if (typeof adapter.isProjectCheckFailed === "function") {
+      return adapter.isProjectCheckFailed();
+    }
+    return this.getCurrentProjectIntegration()
+      .getDiagnostics()
+      .projectConfigDiagnostics.some(({ severity }) => severity === "error");
+  }
+
+  /**
+   * Notes when the project check fails, and sends `projectCheckPassed` when a
+   * failed check passes, whether or not a graph follows. Runs on every
+   * diagnostics change and after every config refresh; never throws.
+   */
+  private followProjectCheck(): void {
+    try {
+      const failed = this.isProjectCheckFailed();
+      if (failed && this.failedCheck === undefined) {
+        // The check's own error first: an older parse error can still stand.
+        const error =
+          this.getCurrentProjectIntegration()
+            .getDiagnostics()
+            .projectConfigDiagnostics.find(
+              ({ severity }) => severity === "error",
+            ) ?? this.getBlockingDiagnostic();
+        this.failedCheck = {
+          since: Date.now(),
+          errorPhase: this.getErrorPhase(),
+          errorKind: error ? classifyLineageError(error.message) : "unknown",
+          diagnosticCategory: error?.category ?? "unknown",
+        };
+      } else if (!failed && this.failedCheck !== undefined) {
+        const { since, ...properties } = this.failedCheck;
+        this.failedCheck = undefined;
+        this.telemetry.sendTelemetryEvent("projectCheckPassed", properties, {
+          msSinceCheckFailed: Date.now() - since,
+        });
+      }
+    } catch (error) {
+      this.terminal.debug(
+        "dbtProject:followProjectCheck",
+        "Could not follow the project check",
+        error,
+      );
+    }
   }
 
   /**
