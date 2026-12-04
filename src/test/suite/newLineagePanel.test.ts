@@ -2303,6 +2303,29 @@ describe("NewLineagePanel — partial-graph notice", () => {
       reparse();
       expect(lastRender().redraw).toBeUndefined();
     });
+
+    it("redraws when the starting node is a drawn neighbour whose edges moved", () => {
+      // orders is on stg_orders' canvas, so the webview keeps that canvas for it.
+      activate("orders.sql");
+      parents["model.p.orders"] = ["model.p.stg_customers"];
+      reparse();
+      expect(lastRender().node).toEqual({ table: "model.p.orders" });
+      expect(lastRender().redraw).toBe(true);
+    });
+
+    it("redraws nothing, and still renders, when the comparison fails", () => {
+      Object.assign((panel as any).dbtLineageService, {
+        getUpstreamTables: () => {
+          throw new Error("no manifest");
+        },
+      });
+      parents["model.p.orders"] = ["model.p.stg_customers"];
+      const rendered = posted("render").length;
+      reparse();
+      expect(posted("render").length).toBeGreaterThan(rendered);
+      expect(lastRender().node).toEqual({ table: "model.p.stg_orders" });
+      expect(lastRender().redraw).toBeUndefined();
+    });
   });
 
   it("says the active model is missing because its own file failed to parse", () => {
