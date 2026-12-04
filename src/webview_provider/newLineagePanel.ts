@@ -82,6 +82,21 @@ const AGE_REFRESH_MS = 60 * 1000;
 // The notice over a drawn graph: out of date, or drawn from a partial manifest.
 type LineageBanner = StaleGraphBanner | PartialGraphBanner;
 
+type NeighbourCommand = "upstreamTables" | "downstreamTables";
+
+// What the canvas draws of a neighbours answer: each table with the counts its
+// node shows. A node the manifest no longer has answers no tables.
+const servedTablesKey = (body: {
+  tables?: { table: string; upstreamCount: number; downstreamCount: number }[];
+}): string =>
+  JSON.stringify(
+    body.tables?.map(({ table, upstreamCount, downstreamCount }) => [
+      table,
+      upstreamCount,
+      downstreamCount,
+    ]) ?? null,
+  );
+
 // The banner's "Try again" runs this; the button is hidden while it isn't
 // registered.
 export const REPARSE_PROJECT_COMMAND = "dbtPowerUser.reparseProject";
@@ -158,9 +173,26 @@ export class NewLineagePanel
   private postedBanner: string | undefined;
   private postedBannerKind: string | undefined;
   private reparseAvailable = false;
+  // The error the last Try again ended on, when it was the one it started on,
+  // its project's root, and when it ended. A card for that error of that
+  // project says it was checked again.
+  private checkedAgain:
+    | { message: string; root?: string; at: Date }
+    | undefined;
+  // The project the shown card's error came from. Its buttons act on it after
+  // its editor closes, which leaves the card up.
+  private cardFrom: DBTProject | undefined;
   // The files missing from the manifest the webview's canvas was last drawn
   // from (partialGraphKey), or undefined before a graph is drawn on it.
   private canvasPartialKey: string | undefined;
+  // The neighbours the panel served the webview's canvas (upstreamTables and
+  // downstreamTables), each as the manifest had them, by command and table.
+  // The canvas draws them and keeps them while the starting node is on it, so
+  // a manifest that changes any of them must be drawn afresh.
+  private servedNeighbours = new Map<
+    string,
+    { command: NeighbourCommand; table: string; ids: string[]; served: string }
+  >();
   // The project and manifest event the drawn graph came from. The banner
   // follows them, not the active editor, which can close or move to a file
   // outside the project while the graph stays drawn.
@@ -268,6 +300,36 @@ export class NewLineagePanel
     return resolved;
   }
 
+  private neighbours(command: NeighbourCommand, table: string) {
+    return command === "upstreamTables"
+      ? this.dbtLineageService.getUpstreamTables({ table })
+      : this.dbtLineageService.getDownstreamTables({ table });
+  }
+
+  // Whether the current manifest gives a different answer for any neighbours
+  // the canvas was served. A failed read redraws nothing.
+  private servedNeighboursChanged(): boolean {
+    return (
+      this.safely(() =>
+        [...this.servedNeighbours.values()].some(
+          ({ command, table, served }) =>
+            servedTablesKey(this.neighbours(command, table)) !== served,
+        ),
+      ) === true
+    );
+  }
+
+  // Whether the canvas the neighbours were served to has this node: the
+  // webview keeps that canvas for a node on it and draws a new one otherwise.
+  private onServedCanvas(table: string | undefined): boolean {
+    if (table === undefined) {
+      return true;
+    }
+    return [...this.servedNeighbours.values()].some(
+      ({ table: asked, ids }) => asked === table || ids.includes(table),
+    );
+  }
+
   private forgetDrawnGraph() {
     clearTimeout(this.diagnosticsTimer);
     this.diagnosticsTimer = undefined;
@@ -278,13 +340,17 @@ export class NewLineagePanel
     this.drawnFrom = undefined;
     this.postedBanner = undefined;
     this.postedBannerKind = undefined;
+    this.checkedAgain = undefined;
+    this.cardFrom = undefined;
     this.canvasPartialKey = undefined;
+    this.servedNeighbours.clear();
   }
 
   protected onWebviewReady() {
     super.onWebviewReady();
     // A webview that (re)loads starts with an empty canvas.
     this.canvasPartialKey = undefined;
+    this.servedNeighbours.clear();
     this.renderStartingNode();
     this.checkReparseAvailable();
   }
@@ -424,6 +490,9 @@ export class NewLineagePanel
 
   init() {
     this.terminal.debug("newLineagePanel:init", "init", this._panel);
+    // The graph asks for its graph on an empty canvas: on load, after a
+    // redraw and after its Reset.
+    this.servedNeighbours.clear();
     this.changedActiveColorTheme();
     this.renderStartingNode();
   }
@@ -435,6 +504,10 @@ export class NewLineagePanel
     const startingNode = this.getStartingNode(resolvedSource);
     this.graphDrawn = startingNode?.node !== undefined;
     this.noGraphShown = !this.graphDrawn;
+    if (this.graphDrawn) {
+      this.checkedAgain = undefined;
+      this.cardFrom = undefined;
+    }
     const project = this.queryManifestService.getProject();
     this.drawnFrom =
       this.graphDrawn && project
@@ -454,12 +527,24 @@ export class NewLineagePanel
     const partialKey = this.graphDrawn
       ? partialGraphKey(this.drawnFrom?.event?.partialManifest)
       : undefined;
+    // A starting node that isn't on the canvas gets a new one, which asks for
+    // its neighbours again.
+    if (!this.onServedCanvas(startingNode?.node?.table)) {
+      this.servedNeighbours.clear();
+    }
+    // One that is must also be drawn afresh when the manifest changes a
+    // neighbour the canvas was served: a clean parse that moves a drawn
+    // model's refs leaves its old edges drawn.
     const redraw =
-      partialKey !== undefined &&
-      this.canvasPartialKey !== undefined &&
-      partialKey !== this.canvasPartialKey;
+      (partialKey !== undefined &&
+        this.canvasPartialKey !== undefined &&
+        partialKey !== this.canvasPartialKey) ||
+      (this.graphDrawn && this.servedNeighboursChanged());
     if (partialKey !== undefined) {
       this.canvasPartialKey = partialKey;
+    }
+    if (redraw) {
+      this.servedNeighbours.clear();
     }
     this._panel.webview.postMessage({
       command: "render",
@@ -561,17 +646,14 @@ export class NewLineagePanel
       await this.runLineageAction(args.action, args.params);
       return;
     }
-    if (command === "upstreamTables") {
-      const body = this.dbtLineageService.getUpstreamTables(params);
-      this._panel?.webview.postMessage({
-        command: "response",
-        args: { id, syncRequestId, body, status: true },
+    if (command === "upstreamTables" || command === "downstreamTables") {
+      const body = this.neighbours(command, params.table);
+      this.servedNeighbours.set(`${command}:${params.table}`, {
+        command,
+        table: params.table,
+        ids: body.tables?.map(({ table }) => table) ?? [],
+        served: servedTablesKey(body),
       });
-      return;
-    }
-
-    if (command === "downstreamTables") {
-      const body = this.dbtLineageService.getDownstreamTables(params);
       this._panel?.webview.postMessage({
         command: "response",
         args: { id, syncRequestId, body, status: true },
@@ -1150,6 +1232,16 @@ export class NewLineagePanel
     const blocking = this.findBlockingDiagnostic();
     this.renderedBlocking = blocking?.message;
     const project = this.queryManifestService.getProject();
+    const kept = this.checkedAgain;
+    if (
+      dropped ||
+      blocking?.message !== kept?.message ||
+      project?.projectRoot.fsPath !== kept?.root
+    ) {
+      // Gone, another error (a left-out model's card names its own file's),
+      // or another project's: the same one coming back is checked anew.
+      this.checkedAgain = undefined;
+    }
     if (blocking) {
       this.reportLineageError(
         blocking.message,
@@ -1163,7 +1255,11 @@ export class NewLineagePanel
         blocking,
       );
     }
-    const card = dropped ?? (blocking && this.buildCard(blocking, project));
+    const card =
+      dropped ??
+      (blocking && this.buildCard(blocking, project, this.checkedAgain?.at));
+    // The card's buttons act on the project it came from.
+    this.cardFrom = card ? project : undefined;
     if (!card) {
       return {
         missingLineageMessage: {
@@ -1184,6 +1280,7 @@ export class NewLineagePanel
   private buildCard(
     blocking: { message: string; category: string },
     project?: DBTProject,
+    checkedAgainAt?: Date,
   ): LineageCard {
     return lineageCard({
       message: blocking.message,
@@ -1193,6 +1290,7 @@ export class NewLineagePanel
       pythonPath: this.safely(() => project?.getPythonPath()),
       profilesPath: this.safely(() => this.profilesPath(project)),
       canReparse: this.reparseAvailable,
+      checkedAgainAt,
     });
   }
 
@@ -1394,7 +1492,9 @@ export class NewLineagePanel
   private async runLineageAction(
     action: StaleGraphActionId | LineageCardActionId,
     params?: { path?: string; line?: number; package?: string },
-    project = this.drawnFrom?.project ?? this.queryManifestService.getProject(),
+    project = this.drawnFrom?.project ??
+      this.cardFrom ??
+      this.queryManifestService.getProject(),
   ) {
     try {
       switch (action) {
@@ -1425,12 +1525,17 @@ export class NewLineagePanel
         case "showProblems":
           await commands.executeCommand("workbench.action.problems.focus");
           return;
-        case "tryAgain":
+        case "tryAgain": {
+          // The project re-parsed, which the banner's graph keeps after its
+          // editor closes.
+          const before = this.findBlockingDiagnostic(project)?.message;
           await commands.executeCommand(
             REPARSE_PROJECT_COMMAND,
             project?.projectRoot,
           );
+          this.noteCheckedAgain(before, project);
           return;
+        }
         case "revealFile":
           await commands.executeCommand(
             "revealInExplorer",
@@ -1483,6 +1588,29 @@ export class NewLineagePanel
           "Could not run the lineage action: " + (error as Error).message,
         ),
       );
+    }
+  }
+
+  // A Try again that ends on the error it started on redraws the card, which
+  // then says so: the error alone looks as if nothing happened.
+  private noteCheckedAgain(before: string | undefined, project?: DBTProject) {
+    const after = this.findBlockingDiagnostic(project)?.message;
+    if (after === undefined || after !== before) {
+      this.checkedAgain = undefined;
+      return;
+    }
+    this.checkedAgain = {
+      message: after,
+      root: project?.projectRoot.fsPath,
+      at: new Date(),
+    };
+    // Drawn now when the panel follows that project. With its editor closed, a
+    // render would show the note to open a file; the card's next render says it.
+    if (
+      this.noGraphShown &&
+      this.queryManifestService.getProject() === project
+    ) {
+      this.renderStartingNode();
     }
   }
 
@@ -1543,11 +1671,14 @@ export class NewLineagePanel
     return this.readProjectName(project.projectRoot.fsPath) ?? loaded;
   }
 
-  private findBlockingDiagnostic():
-    | { message: string; category: string }
-    | undefined {
+  // The active editor's project's, unless another project is given.
+  private findBlockingDiagnostic(
+    project?: DBTProject,
+  ): { message: string; category: string } | undefined {
     try {
-      return this.queryManifestService.getProject()?.getBlockingDiagnostic();
+      return (
+        project ?? this.queryManifestService.getProject()
+      )?.getBlockingDiagnostic();
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       return { message, category: "unknown" };
