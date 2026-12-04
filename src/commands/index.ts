@@ -61,6 +61,7 @@ import {
   buildTestFailurePrompt,
 } from "../services/chatPromptBuilders";
 import { DiagnosticsOutputChannel } from "../services/diagnosticsOutputChannel";
+import { DipprAppsCommands } from "../services/dipprAppsService";
 import { QueryManifestService } from "../services/queryManifestService";
 import {
   CommandFailedEvent,
@@ -122,9 +123,16 @@ export class VSCodeCommands implements Disposable {
     private telemetry: TelemetryService,
     private whatsNewPanel: WhatsNewPanel,
   ) {
+    const dipprApps = new DipprAppsCommands();
     this.disposables.push(
       this.cteProfilerService,
       this.cteProfilerDecorationProvider,
+      commands.registerCommand("dbtPowerUser.connectDipprApp", () =>
+        dipprApps.connectApp(),
+      ),
+      commands.registerCommand("dbtPowerUser.disconnectDipprApp", () =>
+        dipprApps.disconnectApp(),
+      ),
       commands.registerCommand(
         "dbtPowerUser.checkIfDbtIsInstalled",
         async () => {
