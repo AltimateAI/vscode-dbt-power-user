@@ -280,10 +280,15 @@ describe("NewLineagePanel", () => {
     });
   });
 
-  describe("getStartingNode — telemetry noise on non-dbt files", () => {
-    // Manifest is loaded (skips the "No event found" branch) but neither the
-    // node map nor the function map contains the active file's name, so control
-    // reaches the "No node found for <name>" dbtTerminal.info call.
+  describe("getStartingNode — diagnostics stay out of telemetry", () => {
+    // These info lines are output-channel diagnostics, not product events. Sent
+    // as telemetry they were millions of events a month that nothing reads, so
+    // every getStartingNode info call must pass sendTelemetry = false.
+    // dbtTerminal.info(name, message, sendTelemetry): the 3rd arg is the flag.
+
+    // Manifest is loaded but neither the node map nor the function map
+    // contains the active file's name, so control reaches the
+    // "No node found for <name>" dbtTerminal.info call.
     const eventWithNoMatch = {
       event: {
         nodeMetaMap: { lookupByBaseName: jest.fn().mockReturnValue(undefined) },
@@ -304,31 +309,45 @@ describe("NewLineagePanel", () => {
       (panel as any).dbtLineageService = { createTable: jest.fn() };
     });
 
-    it("does NOT send telemetry when the active file is a non-dbt file", () => {
-      // A shell script can never be a dbt node — this event is pure noise and
-      // accounts for the bulk of the in-the-wild Lineage:getStartingNode volume.
-      setActiveFile("/ws/scripts/etc-backfill_6.sh");
+    afterEach(() => {
+      (window as any).activeTextEditor = undefined;
+    });
+
+    it("logs 'No event found' without telemetry when the project has no manifest event", () => {
+      (panel as any).queryManifestService.getEventByCurrentProject = jest
+        .fn()
+        .mockReturnValue(undefined);
 
       (panel as any).getStartingNode();
 
-      // dbtTerminal.info(name, message, sendTelemetry): the 3rd arg must be false.
       expect((panel as any).dbtTerminal.info).toHaveBeenCalledWith(
         "Lineage:getStartingNode",
-        expect.stringContaining("No node found"),
+        "No event found",
         false,
       );
     });
 
-    it("still sends telemetry for a dbt file with no matching node", () => {
-      // A .sql file with no node IS a legitimate diagnostic — keep telemetry.
+    it("logs 'No node found' without telemetry for a dbt file with no matching node", () => {
       setActiveFile("/ws/models/orphan.sql");
 
       (panel as any).getStartingNode();
 
       expect((panel as any).dbtTerminal.info).toHaveBeenCalledWith(
         "Lineage:getStartingNode",
+        "No node found for orphan",
+        false,
+      );
+    });
+
+    it("logs 'No node found' without telemetry for a non-dbt file", () => {
+      setActiveFile("/ws/scripts/etc-backfill_6.sh");
+
+      (panel as any).getStartingNode();
+
+      expect((panel as any).dbtTerminal.info).toHaveBeenCalledWith(
+        "Lineage:getStartingNode",
         expect.stringContaining("No node found"),
-        true,
+        false,
       );
     });
   });

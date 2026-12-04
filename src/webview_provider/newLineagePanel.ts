@@ -1529,7 +1529,7 @@ export class NewLineagePanel
     const aiEnabled = this.validationProvider.isAuthenticated();
     const event = this.queryManifestService.getEventByCurrentProject();
     if (!event?.event) {
-      this.dbtTerminal.info("Lineage:getStartingNode", "No event found");
+      this.dbtTerminal.info("Lineage:getStartingNode", "No event found", false);
       return {
         aiEnabled,
         ...this.getNoGraphState(),
@@ -1601,15 +1601,12 @@ export class NewLineagePanel
       }
     }
 
-    // Only report this as telemetry for actual dbt files. A non-dbt file (e.g. a
-    // .sh/.md script) can never be a dbt node, so the panel re-rendering on every
-    // editor switch would otherwise emit this event constantly — pure noise. Keep
-    // the output-channel log for debugging but skip telemetry for non-dbt files.
-    const isDbtFile = NewLineagePanel.DBT_FILE_EXTENSIONS.includes(ext);
+    // Output-channel diagnostic only, like "No event found" above: this runs on
+    // every editor switch, so as telemetry it was millions of unread events.
     this.dbtTerminal.info(
       "Lineage:getStartingNode",
       `No node found for ${tableName}`,
-      isDbtFile,
+      false,
     );
     return {
       aiEnabled,
