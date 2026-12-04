@@ -88,4 +88,9 @@ export interface LineageCard {
   actions: LineageCardAction[];
   // A problem with the setup: the card links the Get Started page.
   setup: boolean;
+  // A list after the detail, and a line after the list.
+  bullets?: string[];
+  note?: string;
+  // Set when the last Try again ended on this same error.
+  checked?: string;
 }
