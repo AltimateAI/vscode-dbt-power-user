@@ -53,6 +53,8 @@ export interface LineageCard {
   // A problem with the setup, not the project: links the Get Started page, and
   // gets the one toast of the window.
   setup: boolean;
+  // Which packages card it is, for telemetry; the webview doesn't read it.
+  variant?: "depsFailed" | "notInstalled";
   // A list after the detail, and a line after the list.
   bullets?: string[];
   note?: string;
@@ -70,6 +72,8 @@ export interface LineageCardInput {
   profilesPath?: string;
   // The re-parse command is registered.
   canReparse: boolean;
+  // How the last dbt deps Power User ran for the project failed, if it did.
+  depsFailure?: { reason: string; endedAt: number; automatic: boolean };
   // When the last Try again ended, if it ended on this same error.
   checkedAgainAt?: Date;
 }
@@ -292,14 +296,29 @@ export function lineageCard(input: LineageCardInput): LineageCard {
       const file = `${declared ?? "packages"}.yml`;
       const listed = counts && Number(counts[1]);
       const installed = counts && Number(counts[2]);
+      const failed = input.depsFailure;
+      const at = failed && timeOfDay(failed.endedAt);
+      let detail: string;
+      if (failed) {
+        detail = failed.automatic
+          ? `Power User ran dbt deps automatically at ${at}, and it failed with the error below. Fix that, then run dbt deps again.`
+          : `dbt deps failed at ${at} with the error below. Fix that, then run dbt deps again.`;
+      } else {
+        detail = counts
+          ? `${file} lists ${listed} ${listed === 1 ? "package" : "packages"} and ${installed} ${installed === 1 ? "is" : "are"} installed.`
+          : `Run dbt deps to install what ${file} lists.`;
+      }
       return {
         ...copy(
-          "This project's packages aren't installed",
-          counts
-            ? `${file} lists ${listed} ${listed === 1 ? "package" : "packages"} and ${installed} ${installed === 1 ? "is" : "are"} installed.`
-            : `Run dbt deps to install what ${file} lists.`,
+          failed
+            ? "dbt deps failed and this project's packages aren't installed"
+            : "This project's packages aren't installed",
+          detail,
           [],
         ),
+        // After a failed dbt deps, its reason in place of the parse's count.
+        ...(failed && { dbtMessage: failed.reason }),
+        variant: failed ? "depsFailed" : "notInstalled",
         // Installing packages re-checks the project, so there's no Try again.
         actions: [
           { id: "runDeps", label: "Run dbt deps" },
@@ -330,6 +349,14 @@ export function lineageCard(input: LineageCardInput): LineageCard {
         [SHOW_PROBLEMS, SHOW_OUTPUT],
       );
   }
+}
+
+// A time of day in the user's locale, hours and minutes.
+function timeOfDay(ms: number): string {
+  return new Date(ms).toLocaleTimeString([], {
+    hour: "numeric",
+    minute: "2-digit",
+  });
 }
 
 // The line a card gets when Try again ended on the same error, with the time in

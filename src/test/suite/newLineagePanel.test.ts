@@ -2209,6 +2209,89 @@ describe("NewLineagePanel — state card", () => {
       expect(commands.executeCommand).not.toHaveBeenCalled();
     });
 
+    describe("after a dbt deps that failed", () => {
+      const PACKAGES = `dbt found 1 package(s) specified in packages.yml, but only 0 package(s) installed in dbt_packages. Run "dbt deps" to install package dependencies.`;
+      const failure = (automatic: boolean) => ({
+        reason: "Runtime Error Could not connect to hub.getdbt.com",
+        exitCode: 2,
+        endedAt: Date.now(),
+        automatic,
+      });
+      const lastCard = () => {
+        const all = renders();
+        return all[all.length - 1]?.args.lineageCard;
+      };
+
+      beforeEach(() => {
+        blocking = { message: PACKAGES, category: "manifest-rebuild" };
+        (window as any).withProgress = jest.fn((_options: any, task: any) =>
+          task(),
+        );
+      });
+
+      it("shows dbt's reason on the packages card", () => {
+        project.getDepsFailure = () => failure(true);
+        (panel as any).renderStartingNode();
+        expect(lastCard()).toMatchObject({
+          kind: "packages",
+          variant: "depsFailed",
+          dbtMessage: "Runtime Error Could not connect to hub.getdbt.com",
+        });
+      });
+
+      it("reports each packages card once", () => {
+        (panel as any).renderStartingNode();
+        project.getDepsFailure = () => failure(true);
+        (panel as any).renderStartingNode();
+        (panel as any).renderStartingNode();
+        expect(events("lineageStateShown").map((call) => call[1])).toEqual([
+          { kind: "packages", variant: "notInstalled" },
+          { kind: "packages", variant: "depsFailed" },
+        ]);
+      });
+
+      it("keeps today's card on a dbt-integration that doesn't keep the failure", () => {
+        delete project.getDepsFailure;
+        (panel as any).renderStartingNode();
+        expect(lastCard()).toMatchObject({
+          kind: "packages",
+          variant: "notInstalled",
+        });
+      });
+
+      it("draws the card again when Run dbt deps fails, with why", async () => {
+        (panel as any).renderStartingNode();
+        project.installDeps = jest.fn(async () => {
+          project.getDepsFailure = () => failure(false);
+          return { exitCode: 2 };
+        });
+        await press("runDeps");
+        expect(renders()).toHaveLength(2);
+        expect(lastCard().variant).toBe("depsFailed");
+        expect(lastCard().detail).toMatch(/^dbt deps failed at /);
+      });
+
+      it("draws the card again when Run dbt deps couldn't start, and says so", async () => {
+        (window as any).showErrorMessage = jest.fn();
+        (panel as any).renderStartingNode();
+        project.installDeps = jest.fn(async () => {
+          throw new Error("spawn EBADF");
+        });
+        await press("runDeps");
+        expect(renders()).toHaveLength(2);
+        expect(window.showErrorMessage).toHaveBeenCalledWith(
+          expect.stringContaining("spawn EBADF"),
+        );
+      });
+
+      it("leaves the card to the re-check when Run dbt deps installs the packages", async () => {
+        (panel as any).renderStartingNode();
+        project.installDeps = jest.fn(async () => ({ exitCode: 0 }));
+        await press("runDeps");
+        expect(renders()).toHaveLength(1);
+      });
+    });
+
     describe("a Try again that ends", () => {
       const ENV_VAR = "Env var required but not provided: 'SCHEMA'";
       // The re-parse leaves `after` standing.
