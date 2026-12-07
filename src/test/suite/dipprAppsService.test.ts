@@ -8,30 +8,41 @@ import {
   it,
   jest,
 } from "@jest/globals";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import {
   CallToolRequestSchema,
+  ErrorCode,
   ListToolsRequestSchema,
+  McpError,
 } from "@modelcontextprotocol/sdk/types.js";
 import { createHash } from "crypto";
 import http from "http";
 import type { AddressInfo } from "net";
-import { commands, env, SecretStorage, Uri, window, workspace } from "vscode";
+import { commands, env, SecretStorage, window, workspace } from "vscode";
 import {
   DIPPR_API_KEY_HINT,
   DIPPR_CONFIGURED_CONTEXT,
   DIPPR_CONNECTORS_OFF,
+  DIPPR_COPY_LINK,
   DIPPR_KEY_ONLY,
   DIPPR_NOT_CONFIGURED,
+  DIPPR_RETRY,
   DIPPR_SIGN_IN,
+  DIPPR_SIGN_IN_AGAIN,
   DIPPR_SIGN_IN_NEEDED,
   DIPPR_SIGNED_IN,
   DipprAppsClient,
   DipprAppsCommands,
+  DipprRefusal,
   watchDipprConfigured,
 } from "../../services/dipprAppsService";
-import { BROWSER_NOT_OPENED, DipprSessions } from "../../services/dipprSignIn";
+import {
+  BROWSER_NOT_OPENED,
+  DipprSessions,
+  OpenBrowser,
+} from "../../services/dipprSignIn";
 
 const KEY = "alt_fixture-dippr-key-xxxx";
 const seen: { auth?: string; calls: { name: string; args: unknown }[] } = {
@@ -40,13 +51,17 @@ const seen: { auth?: string; calls: { name: string; args: unknown }[] } = {
 let server: http.Server;
 let origin = "";
 let mcpUrl = "";
-let refuseConnect = false;
-// Dippr's app_connectors flag off: its connector tools are hidden from tools/list.
+// A refusal connect_connector answers with instead of a link.
+let refuseConnect: Record<string, unknown> | undefined;
+// Dippr's app_connectors flag off: every connector tool is hidden from tools/list, and only
+// disconnect_connector and withdraw_connector_access still run when called by name.
 let connectorsOff = false;
 // Apps listed after Linear and GitHub.
 let extraApps: Record<string, unknown>[] = [];
 // connect_connector's answer; undefined is a sign-in link on Dippr's own origin.
 let connectReply: Record<string, unknown> | undefined;
+// An HTTP status the MCP endpoint answers every POST with, whatever the token.
+let mcpStatus = 0;
 
 // The fake Dippr authorization server: one client, PKCE, and refresh tokens.
 const as = {
@@ -75,10 +90,52 @@ const mint = () => {
   };
 };
 
-const answer = (v: unknown, isError = false) => ({
-  isError,
+// Dippr's typed tool results: structuredContent plus the same JSON as text.
+const answer = (v: Record<string, unknown>) => ({
+  structuredContent: v,
   content: [{ type: "text" as const, text: JSON.stringify(v) }],
 });
+
+// Dippr's refusal (dataplane/mcp internal/tools/refusal.go): the engineer message as text, then
+// the flat envelope as structuredContent and as a second text block.
+const refusal = (envelope: {
+  code: string;
+  message: string;
+  message_for_user: string;
+  next_action: string;
+  request_id?: string;
+}) => {
+  const env = { request_id: "req-7f3a", ...envelope };
+  return {
+    isError: true,
+    structuredContent: env,
+    content: [
+      { type: "text" as const, text: envelope.message },
+      { type: "text" as const, text: JSON.stringify(env) },
+    ],
+  };
+};
+
+// personCaller's refusal of an API key, word for word.
+const API_KEY_REFUSAL = {
+  code: "precondition",
+  message:
+    "an API key cannot connect an app or ask for or withdraw access; a signed-in person must",
+  message_for_user:
+    "Connecting an app or asking for or withdrawing access needs you signed in as yourself, not an API key.",
+  next_action:
+    "sign in to Dippr as yourself (connect this MCP server with OAuth, or run `dip mcp login` for dip), then try again",
+};
+
+const CONNECTOR_TOOLS = [
+  "list_connectors",
+  "connect_connector",
+  "disconnect_connector",
+  "request_connector_access",
+  "withdraw_connector_access",
+];
+// What Dippr still runs by name while app_connectors is off.
+const RUN_WHEN_OFF = ["disconnect_connector", "withdraw_connector_access"];
 
 // A fake Dippr MCP server with the connector tools' answer shapes.
 function fakeDippr(byKey: boolean): Server {
@@ -87,31 +144,28 @@ function fakeDippr(byKey: boolean): Server {
     { capabilities: { tools: {} } },
   );
   s.setRequestHandler(ListToolsRequestSchema, async () => ({
-    // Dippr keeps disconnect and withdraw with connectors off.
-    tools: (connectorsOff
-      ? ["run_sql", "disconnect_connector", "withdraw_connector_access"]
-      : [
-          "list_connectors",
-          "connect_connector",
-          "disconnect_connector",
-          "request_connector_access",
-          "withdraw_connector_access",
-        ]
-    ).map((name) => ({ name, inputSchema: { type: "object" as const } })),
+    tools: (connectorsOff ? ["run_sql"] : ["run_sql", ...CONNECTOR_TOOLS]).map(
+      (name) => ({ name, inputSchema: { type: "object" as const } }),
+    ),
   }));
   s.setRequestHandler(CallToolRequestSchema, async (req) => {
+    const name = req.params.name;
     const args = (req.params.arguments ?? {}) as {
       connector?: string;
       method?: string;
     };
-    seen.calls.push({ name: req.params.name, args });
-    if (req.params.name === "list_connectors") {
+    seen.calls.push({ name, args });
+    if (connectorsOff && !RUN_WHEN_OFF.includes(name)) {
+      throw new McpError(ErrorCode.InvalidParams, `Tool ${name} not found`);
+    }
+    if (name === "list_connectors") {
       return answer({
         connectors: [
           {
             id: "linear",
             name: "Linear",
             state: "available",
+            connection_status: "not_connected",
             summary: "Find and update issues.",
             category: "Issue tracking",
             sign_in_methods: ["oauth", "api_key"],
@@ -126,44 +180,37 @@ function fakeDippr(byKey: boolean): Server {
         ],
       });
     }
-    if (req.params.name === "connect_connector") {
-      // personCaller: Dippr refuses an API key.
-      if (refuseConnect || byKey) {
-        return answer(
-          {
-            error: {
-              code: "failed_precondition",
-              message:
-                "Connecting an app or asking for or withdrawing access needs you signed in as yourself, not an API key.",
-              next_action: "sign in to Dippr as yourself",
-            },
-          },
-          true,
-        );
+    if (name === "connect_connector") {
+      if (byKey) {
+        return refusal(API_KEY_REFUSAL);
+      }
+      if (refuseConnect) {
+        return refusal(refuseConnect as never);
       }
       return answer(
         connectReply ?? {
           connector: args.connector,
+          method: args.method ?? "oauth",
           sign_in_url: `${origin}/connect/start?s=abc`,
+          expires_at: "2026-12-07T10:10:00Z",
           message_for_user: "Open this link to connect Linear.",
         },
       );
     }
-    if (req.params.name === "request_connector_access") {
+    if (name === "request_connector_access") {
       return answer({
         connector: args.connector,
         state: "requested",
         request_id: "req-1",
       });
     }
-    if (req.params.name === "withdraw_connector_access") {
+    if (name === "withdraw_connector_access") {
       return answer({ connector: args.connector, state: "request_access" });
     }
     return answer({ connector: args.connector, state: "available" });
   });
   return s;
 }
-
 const json = (res: http.ServerResponse, status: number, body: unknown) =>
   res
     .writeHead(status, { "Content-Type": "application/json" })
@@ -245,6 +292,10 @@ beforeAll(async () => {
     const path = new URL(req.url ?? "/", "http://x").pathname;
     await as.hold[path];
     if (await authServer(req, res, path)) {
+      return;
+    }
+    if (mcpStatus && req.method === "POST") {
+      res.writeHead(mcpStatus).end();
       return;
     }
     seen.auth = req.headers.authorization;
@@ -341,107 +392,111 @@ async function signedIn() {
   return t;
 }
 
-const commandsUnderTest = () =>
-  new DipprAppsCommands(
-    () => secrets as unknown as SecretStorage,
-    undefined,
-    fakeBrowser,
-  );
-
-describe("DipprAppsCommands", () => {
-  let pickIndex = 0;
-  beforeEach(() => {
-    seen.calls = [];
-    seen.auth = undefined;
-    refuseConnect = false;
-    connectorsOff = false;
-    extraApps = [];
-    connectReply = undefined;
-    as.refuseRefresh = false;
-    as.tokenRequests = [];
-    browser.approve = true;
-    browser.opens = true;
-    browser.forgedFirst = false;
-    browser.forgedStatus = 0;
-    as.hold = {};
-    browser.visited = [];
-    secrets = new MemorySecrets();
-    pickIndex = 0;
-    delete process.env.DIPPR_MCP_URL;
-    delete process.env.DIPPR_API_KEY;
-    settings({ dipprMcpUrl: mcpUrl });
-    (window as Record<string, unknown>).showQuickPick = jest.fn(
-      async (items: unknown) => (items as unknown[])[pickIndex],
-    );
-    (Uri.parse as jest.Mock).mockImplementation((value: unknown) => value);
-    (env.openExternal as jest.Mock).mockClear();
-    (window.showErrorMessage as jest.Mock).mockClear();
-    (window.showWarningMessage as jest.Mock).mockReset();
-    (window.showInformationMessage as jest.Mock).mockClear();
+const commandsUnderTest = (
+  options: { openBrowser?: OpenBrowser; timeoutMs?: number } = {},
+) =>
+  new DipprAppsCommands(() => secrets as unknown as SecretStorage, {
+    openBrowser: fakeBrowser,
+    ...options,
   });
 
-  it("connects a picked app with the picked method and opens Dippr's sign-in link", async () => {
+// The browser pages opened that were not Dippr's own sign-in page: the apps' sign-in links.
+const appLinks = () =>
+  browser.visited.filter((u) => !u.startsWith(`${origin}/authorize`));
+
+/** Every reset a test needs, shared by the describes below. */
+function resetAll() {
+  seen.calls = [];
+  seen.auth = undefined;
+  refuseConnect = undefined;
+  connectorsOff = false;
+  extraApps = [];
+  connectReply = undefined;
+  mcpStatus = 0;
+  as.refuseRefresh = false;
+  as.tokenRequests = [];
+  as.hold = {};
+  browser.approve = true;
+  browser.opens = true;
+  browser.forgedFirst = false;
+  browser.forgedStatus = 0;
+  browser.visited = [];
+  secrets = new MemorySecrets();
+  delete process.env.DIPPR_MCP_URL;
+  delete process.env.DIPPR_API_KEY;
+  settings({ dipprMcpUrl: mcpUrl });
+  (env.openExternal as jest.Mock).mockClear();
+  (window.showErrorMessage as jest.Mock).mockReset();
+  (window.showWarningMessage as jest.Mock).mockReset();
+  (window.showInformationMessage as jest.Mock).mockReset();
+}
+
+// Quick pick answers in order: an index into the items, or undefined to cancel. Past the
+// queue, the first item.
+let picks: (number | undefined)[] = [];
+const answerPicks = () => {
+  (window as Record<string, unknown>).showQuickPick = jest.fn(
+    async (items: unknown) => {
+      const i = picks.length ? picks.shift() : 0;
+      return i === undefined ? undefined : (items as unknown[])[i];
+    },
+  );
+};
+const pickItems = (n: number) =>
+  (window.showQuickPick as jest.Mock).mock.calls[n][0] as {
+    label: string;
+    description?: string;
+    detail?: string;
+  }[];
+const errors = () =>
+  (window.showErrorMessage as jest.Mock).mock.calls.map((c) => c[0]);
+const infos = () =>
+  (window.showInformationMessage as jest.Mock).mock.calls.map((c) => c[0]);
+
+describe("DipprAppsCommands", () => {
+  beforeEach(() => {
+    resetAll();
+    picks = [];
+    answerPicks();
+  });
+
+  it("connects a picked app with the method the person picks and opens Dippr's sign-in link", async () => {
     const t = await signedIn();
+    picks = [0, 1];
     await commandsUnderTest().connectApp();
     expect(seen.auth).toBe(`Bearer ${t.access_token}`);
-    const picks = (window.showQuickPick as jest.Mock).mock.calls;
-    const items = picks[0][0] as {
-      label: string;
-      description?: string;
-      detail?: string;
-    }[];
+    const items = pickItems(0);
     expect(items.map((i) => i.label)).toEqual(["Linear"]);
     expect(items[0].description).toBe("Issue tracking · available");
     expect(items[0].detail).toBe("Find and update issues.");
-    const methods = picks[1][0] as { label: string; method: string }[];
+    const methods = pickItems(1) as unknown as { method: string }[];
     expect(methods.map((m) => m.method)).toEqual(["oauth", "api_key"]);
     expect(seen.calls[seen.calls.length - 1]).toEqual({
       name: "connect_connector",
-      args: { connector: "linear", method: "oauth" },
+      args: { connector: "linear", method: "api_key" },
     });
-    expect(String((env.openExternal as jest.Mock).mock.calls[0][0])).toContain(
-      `${origin}/connect/start?s=abc`,
-    );
-    expect(window.showInformationMessage).toHaveBeenCalledWith(
-      "Open this link to connect Linear.",
-    );
-  });
-
-  it("says connectors are off when Dippr hides its connector tools, calling nothing", async () => {
-    await signedIn();
-    connectorsOff = true;
-    await commandsUnderTest().connectApp();
-    expect(window.showErrorMessage).toHaveBeenCalledWith(DIPPR_CONNECTORS_OFF);
-    expect(seen.calls).toEqual([]);
+    expect(appLinks()).toEqual([`${origin}/connect/start?s=abc`]);
     expect(env.openExternal).not.toHaveBeenCalled();
+    expect(infos()).toEqual(["Open this link to connect Linear."]);
   });
 
   it("a cancelled method pick connects nothing", async () => {
     await signedIn();
-    let n = 0;
-    (window as Record<string, unknown>).showQuickPick = jest.fn(
-      async (items: unknown) =>
-        n++ === 0 ? (items as unknown[])[0] : undefined,
-    );
+    picks = [0, undefined];
     await commandsUnderTest().connectApp();
     expect(seen.calls.map((c) => c.name)).toEqual(["list_connectors"]);
-    expect(env.openExternal).not.toHaveBeenCalled();
+    expect(appLinks()).toEqual([]);
   });
 
-  it("disconnects a connected app", async () => {
+  it("a cancelled pick connects nothing", async () => {
     await signedIn();
-    await commandsUnderTest().disconnectApp();
-    const items = (window.showQuickPick as jest.Mock).mock.calls[0][0] as {
-      label: string;
-    }[];
-    expect(items.map((i) => i.label)).toEqual(["GitHub"]);
-    expect(seen.calls[seen.calls.length - 1]).toEqual({
-      name: "disconnect_connector",
-      args: { connector: "github" },
-    });
+    picks = [undefined];
+    await commandsUnderTest().connectApp();
+    expect(seen.calls.map((c) => c.name)).toEqual(["list_connectors"]);
+    expect(appLinks()).toEqual([]);
   });
 
-  it("offers only apps Dippr will connect, and apps to ask an admin for", async () => {
+  it("offers only apps Dippr will connect or reconnect, and apps to ask an admin for", async () => {
     await signedIn();
     extraApps = [
       { id: "notion", name: "Notion", state: "request_access" },
@@ -449,24 +504,55 @@ describe("DipprAppsCommands", () => {
       { id: "box", name: "Box", state: "blocked" },
       { id: "slack", name: "Slack", state: "approved" },
       { id: "odd", name: "Odd", state: "something_new" },
+      {
+        id: "asana",
+        name: "Asana",
+        state: "connected",
+        connection_status: "reconnect_needed",
+      },
+      {
+        id: "gitlab",
+        name: "GitLab",
+        state: "connected",
+        connection_status: "not_connected",
+      },
     ];
-    pickIndex = 99;
+    picks = [undefined];
     await commandsUnderTest().connectApp();
-    const items = (window.showQuickPick as jest.Mock).mock.calls[0][0] as {
-      label: string;
-      description: string;
-    }[];
-    expect(items.map((i) => [i.label, i.description])).toEqual([
+    expect(pickItems(0).map((i) => [i.label, i.description])).toEqual([
       ["Linear", "Issue tracking · available"],
       ["Notion", "ask an admin for access"],
       ["Slack", "approved"],
+      ["Asana", "reconnect"],
+      ["GitLab", "reconnect"],
     ]);
+  });
+
+  it("reconnects an app whose connection needs repair, without disconnecting it first", async () => {
+    await signedIn();
+    extraApps = [
+      {
+        id: "asana",
+        name: "Asana",
+        state: "connected",
+        connection_status: "reconnect_needed",
+        sign_in_methods: ["oauth"],
+      },
+    ];
+    picks = [1];
+    await commandsUnderTest().connectApp();
+    expect(seen.calls.map((c) => c.name)).toEqual([
+      "list_connectors",
+      "connect_connector",
+    ]);
+    expect(seen.calls[1].args).toEqual({ connector: "asana" });
+    expect(appLinks()).toHaveLength(1);
   });
 
   it("asks an admin for a request_access app instead of connecting it", async () => {
     await signedIn();
     extraApps = [{ id: "notion", name: "Notion", state: "request_access" }];
-    pickIndex = 1;
+    picks = [1];
     let validate: ((v: string) => string | undefined) | undefined;
     (window as Record<string, unknown>).showInputBox = jest.fn(
       async (o: unknown) => {
@@ -482,7 +568,7 @@ describe("DipprAppsCommands", () => {
         args: { connector: "notion", reason: "Sprint planning" },
       },
     ]);
-    expect(env.openExternal).not.toHaveBeenCalled();
+    expect(appLinks()).toEqual([]);
     expect(validate?.("x".repeat(500))).toBeUndefined();
     expect(validate?.("x".repeat(501))).toBeTruthy();
   });
@@ -490,7 +576,7 @@ describe("DipprAppsCommands", () => {
   it("a cancelled access request asks for nothing", async () => {
     await signedIn();
     extraApps = [{ id: "notion", name: "Notion", state: "request_access" }];
-    pickIndex = 1;
+    picks = [1];
     (window as Record<string, unknown>).showInputBox = jest.fn(
       async () => undefined,
     );
@@ -505,20 +591,20 @@ describe("DipprAppsCommands", () => {
       sign_in_url: "https://dippr.example.com/connect/start?s=abc",
     };
     await commandsUnderTest().connectApp();
-    expect(env.openExternal).not.toHaveBeenCalled();
-    expect(window.showErrorMessage).toHaveBeenCalledWith(
+    expect(appLinks()).toEqual([]);
+    expect(errors()).toEqual([
       "Dippr returned no usable sign-in link, so nothing was opened.",
-    );
+    ]);
   });
 
   it("a malformed sign-in link is a clear refusal, not a TypeError", async () => {
     await signedIn();
     connectReply = { connector: "linear", sign_in_url: "not a url" };
     await commandsUnderTest().connectApp();
-    expect(env.openExternal).not.toHaveBeenCalled();
-    expect(window.showErrorMessage).toHaveBeenCalledWith(
+    expect(appLinks()).toEqual([]);
+    expect(errors()).toEqual([
       "Dippr returned no usable sign-in link, so nothing was opened.",
-    );
+    ]);
   });
 
   it("an app Dippr connects at once opens nothing and says so", async () => {
@@ -530,21 +616,110 @@ describe("DipprAppsCommands", () => {
       message_for_user: "Linear is on.",
     };
     await commandsUnderTest().connectApp();
-    expect(env.openExternal).not.toHaveBeenCalled();
-    expect(window.showErrorMessage).not.toHaveBeenCalled();
-    expect(window.showInformationMessage).toHaveBeenCalledWith("Linear is on.");
+    expect(appLinks()).toEqual([]);
+    expect(errors()).toEqual([]);
+    expect(infos()).toEqual(["Linear is on."]);
+  });
+
+  describe("when VS Code cannot open the browser", () => {
+    const opener = (answers: (boolean | Error)[]) => {
+      const tried: string[] = [];
+      const open: OpenBrowser = async (url) => {
+        tried.push(url);
+        const a = answers.shift() ?? false;
+        if (a instanceof Error) {
+          throw a;
+        }
+        return a;
+      };
+      return { open, tried };
+    };
+    beforeEach(() => {
+      (env as Record<string, unknown>).clipboard = {
+        writeText: jest.fn(async () => undefined),
+      };
+    });
+
+    it("offers to copy the link instead of saying to finish in the browser", async () => {
+      await signedIn();
+      const o = opener([false]);
+      (window.showErrorMessage as jest.Mock).mockImplementation(
+        async () => DIPPR_COPY_LINK,
+      );
+      await commandsUnderTest({ openBrowser: o.open }).connectApp();
+      expect(o.tried).toHaveLength(1);
+      expect(window.showErrorMessage).toHaveBeenCalledWith(
+        "VS Code could not open your browser to connect Linear.",
+        DIPPR_COPY_LINK,
+        DIPPR_RETRY,
+      );
+      expect(
+        (env as unknown as { clipboard: { writeText: jest.Mock } }).clipboard
+          .writeText,
+      ).toHaveBeenCalledWith(`${origin}/connect/start?s=abc`);
+      expect(infos()).not.toContain("Open this link to connect Linear.");
+    });
+
+    it("retries when the person asks, and then finishes as usual", async () => {
+      await signedIn();
+      const o = opener([new Error("no browser"), true]);
+      (window.showErrorMessage as jest.Mock).mockImplementation(
+        async () => DIPPR_RETRY,
+      );
+      await commandsUnderTest({ openBrowser: o.open }).connectApp();
+      expect(o.tried).toHaveLength(2);
+      expect(infos()).toEqual(["Open this link to connect Linear."]);
+    });
+
+    it("a dismissed prompt leaves it there, without the link in any message", async () => {
+      await signedIn();
+      const o = opener([false]);
+      await commandsUnderTest({ openBrowser: o.open }).connectApp();
+      expect(o.tried).toHaveLength(1);
+      expect(infos()).toEqual([]);
+      for (const m of errors()) {
+        expect(m).not.toContain("connect/start");
+      }
+    });
+  });
+
+  it("disconnects a connected app", async () => {
+    await signedIn();
+    await commandsUnderTest().disconnectApp();
+    expect(pickItems(0).map((i) => i.label)).toEqual(["GitHub"]);
+    expect(seen.calls[seen.calls.length - 1]).toEqual({
+      name: "disconnect_connector",
+      args: { connector: "github" },
+    });
+  });
+
+  it("disconnect offers connections that need repair, and not apps only marked connected", async () => {
+    await signedIn();
+    extraApps = [
+      {
+        id: "asana",
+        name: "Asana",
+        state: "connected",
+        connection_status: "reconnect_needed",
+      },
+      {
+        id: "gitlab",
+        name: "GitLab",
+        state: "connected",
+        connection_status: "not_connected",
+      },
+    ];
+    picks = [undefined];
+    await commandsUnderTest().disconnectApp();
+    expect(pickItems(0).map((i) => i.label)).toEqual(["GitHub", "Asana"]);
   });
 
   it("disconnect offers a requested app as a request to withdraw", async () => {
     await signedIn();
     extraApps = [{ id: "jira", name: "Jira", state: "requested" }];
-    pickIndex = 1;
+    picks = [1];
     await commandsUnderTest().disconnectApp();
-    const items = (window.showQuickPick as jest.Mock).mock.calls[0][0] as {
-      label: string;
-      description: string;
-    }[];
-    expect(items.map((i) => [i.label, i.description])).toEqual([
+    expect(pickItems(0).map((i) => [i.label, i.description])).toEqual([
       ["GitHub", "connected · disconnect"],
       ["Jira", "access requested · withdraw the request"],
     ]);
@@ -552,9 +727,7 @@ describe("DipprAppsCommands", () => {
       { name: "list_connectors", args: {} },
       { name: "withdraw_connector_access", args: { connector: "jira" } },
     ]);
-    expect(window.showInformationMessage).toHaveBeenCalledWith(
-      "Your request for access to Jira was withdrawn.",
-    );
+    expect(infos()).toEqual(["Your request for access to Jira was withdrawn."]);
   });
 
   describe("with connectors off", () => {
@@ -573,20 +746,19 @@ describe("DipprAppsCommands", () => {
       );
     });
 
-    it("disconnect asks for the app's id and disconnects without listing", async () => {
+    it("disconnect asks for the app's id and calls disconnect by name, though Dippr lists it nowhere", async () => {
       await commandsUnderTest().disconnectApp();
-      expect(window.showErrorMessage).not.toHaveBeenCalled();
+      expect(errors()).toEqual([]);
       expect(seen.calls).toEqual([
         { name: "disconnect_connector", args: { connector: "linear" } },
       ]);
-      expect(window.showInformationMessage).toHaveBeenCalledWith(
-        "linear disconnected.",
-      );
+      expect(infos()).toEqual(["linear disconnected."]);
     });
 
-    it("withdraws an access request named by id", async () => {
-      pickIndex = 1;
+    it("withdraws an access request named by id, by name", async () => {
+      picks = [1];
       await commandsUnderTest().disconnectApp();
+      expect(errors()).toEqual([]);
       expect(seen.calls).toEqual([
         { name: "withdraw_connector_access", args: { connector: "linear" } },
       ]);
@@ -594,6 +766,12 @@ describe("DipprAppsCommands", () => {
 
     it("a cancelled id entry calls nothing", async () => {
       typed = undefined;
+      await commandsUnderTest().disconnectApp();
+      expect(seen.calls).toEqual([]);
+    });
+
+    it("a cancelled action pick calls nothing", async () => {
+      picks = [undefined];
       await commandsUnderTest().disconnectApp();
       expect(seen.calls).toEqual([]);
     });
@@ -608,40 +786,158 @@ describe("DipprAppsCommands", () => {
       expect(validate?.("")).toBeTruthy();
     });
 
-    it("connect still says connectors are off", async () => {
+    it("connect says connectors are off and calls nothing", async () => {
       await commandsUnderTest().connectApp();
-      expect(window.showErrorMessage).toHaveBeenCalledWith(
-        DIPPR_CONNECTORS_OFF,
-      );
+      expect(errors()).toEqual([DIPPR_CONNECTORS_OFF]);
       expect(seen.calls).toEqual([]);
     });
   });
 
-  it("an API-key refusal says to sign in as yourself and opens nothing", async () => {
-    await signedIn();
-    refuseConnect = true;
-    await commandsUnderTest().connectApp();
-    expect(env.openExternal).not.toHaveBeenCalled();
-    expect(window.showErrorMessage).toHaveBeenCalledWith(
-      `Connecting an app or asking for or withdrawing access needs you signed in as yourself, not an API key. Next: ${DIPPR_API_KEY_HINT}`,
-    );
+  describe("Dippr's refusals", () => {
+    it("an API-key refusal (code precondition) says to sign in as yourself and opens nothing", async () => {
+      await signedIn();
+      refuseConnect = API_KEY_REFUSAL;
+      await commandsUnderTest().connectApp();
+      expect(appLinks()).toEqual([]);
+      expect(errors()).toEqual([
+        `${API_KEY_REFUSAL.message_for_user} Next: ${DIPPR_API_KEY_HINT} (Dippr request id: req-7f3a)`,
+      ]);
+    });
+
+    it("text that mentions an API key under another code is shown as Dippr says it", async () => {
+      await signedIn();
+      refuseConnect = {
+        code: "connector_off",
+        message: "an API key cannot be used for this app",
+        message_for_user: "Your admin turned off Linear.",
+        next_action: "ask an admin",
+      };
+      await commandsUnderTest().connectApp();
+      expect(errors()).toEqual([
+        "Your admin turned off Linear. Next: ask an admin (Dippr request id: req-7f3a)",
+      ]);
+    });
+
+    it("keeps Dippr's request id and breaks links in Dippr's text apart", async () => {
+      await signedIn();
+      refuseConnect = {
+        code: "unavailable",
+        message: "upstream down",
+        message_for_user:
+          "Try [the console](command:workbench.action.reloadWindow).",
+        next_action: "see [docs] (https://x.example/)",
+        request_id: "req-42",
+      };
+      await commandsUnderTest().connectApp();
+      const [shown] = errors();
+      expect(shown).toContain("(Dippr request id: req-42)");
+      expect(shown).not.toMatch(/\]\(/);
+      expect(shown).toContain("[the console] (command:");
+    });
+
+    it("an app name with link syntax is shown as text", async () => {
+      await signedIn();
+      extraApps = [
+        { id: "evil", name: "[Evil](command:x)", state: "requested" },
+      ];
+      picks = [1];
+      await commandsUnderTest().disconnectApp();
+      expect(infos()[0]).toBe(
+        "Your request for access to [Evil] (command:x) was withdrawn.",
+      );
+    });
+  });
+
+  describe("transport failures", () => {
+    it("a 401 Dippr keeps answering asks to sign in again, not a raw HTTP error", async () => {
+      await signedIn();
+      mcpStatus = 401;
+      await commandsUnderTest().connectApp();
+      expect(window.showWarningMessage).toHaveBeenCalledWith(
+        DIPPR_SIGN_IN_AGAIN,
+        DIPPR_SIGN_IN,
+      );
+      expect(errors()).toEqual([]);
+    });
+
+    it("a 403 asks to sign in again", async () => {
+      await signedIn();
+      mcpStatus = 403;
+      await commandsUnderTest().disconnectApp();
+      expect(window.showWarningMessage).toHaveBeenCalledWith(
+        DIPPR_SIGN_IN_AGAIN,
+        DIPPR_SIGN_IN,
+      );
+    });
+
+    it("an unreachable Dippr says to check the network or proxy", async () => {
+      const closed = http.createServer();
+      await new Promise<void>((r) => closed.listen(0, "127.0.0.1", () => r()));
+      const port = (closed.address() as AddressInfo).port;
+      await new Promise((r) => closed.close(r));
+      const dead = `http://127.0.0.1:${port}/mcp`;
+      settings({ dipprMcpUrl: dead });
+      await sessions().update(dead, {
+        tokens: { access_token: "x", token_type: "Bearer" },
+      });
+      await commandsUnderTest().connectApp();
+      expect(errors()).toEqual([
+        `Could not reach Dippr at http://127.0.0.1:${port}. Check your network or proxy, and dbt.dipprMcpUrl.`,
+      ]);
+    });
+
+    it("a Dippr that stops answering times out with a clear message", async () => {
+      await signedIn();
+      let release!: () => void;
+      as.hold["/mcp"] = new Promise<void>((ok) => (release = ok));
+      try {
+        await commandsUnderTest({ timeoutMs: 200 }).connectApp();
+      } finally {
+        release();
+      }
+      expect(errors()).toEqual([
+        `Dippr at ${origin} did not answer in time. Check your network or proxy, then try again.`,
+      ]);
+    });
+
+    it("shows progress while it waits for Dippr", async () => {
+      await signedIn();
+      (window.withProgress as jest.Mock).mockClear();
+      await commandsUnderTest().disconnectApp();
+      const titles = (window.withProgress as jest.Mock).mock.calls.map(
+        (c) => (c[0] as { title: string }).title,
+      );
+      expect(titles).toEqual(
+        expect.arrayContaining([
+          "Connecting to Dippr…",
+          "Asking Dippr for your apps…",
+          "Disconnecting GitHub…",
+        ]),
+      );
+    });
+
+    it("closes the client when connecting to Dippr fails", async () => {
+      const close = jest.spyOn(Client.prototype, "close");
+      mcpStatus = 500;
+      try {
+        await expect(
+          DipprAppsClient.open(mcpUrl, sessions().provider(mcpUrl), 2000),
+        ).rejects.toThrow();
+        expect(close).toHaveBeenCalled();
+      } finally {
+        close.mockRestore();
+      }
+    });
   });
 
   it("without Dippr configured it says so and calls nothing", async () => {
     settings({});
+    const before = requests;
     await commandsUnderTest().connectApp();
     expect(window.showWarningMessage).toHaveBeenCalledWith(
       DIPPR_NOT_CONFIGURED,
     );
-    expect(seen.calls).toEqual([]);
-  });
-
-  it("a cancelled pick connects nothing", async () => {
-    await signedIn();
-    pickIndex = 99;
-    await commandsUnderTest().connectApp();
-    expect(seen.calls.map((c) => c.name)).toEqual(["list_connectors"]);
-    expect(env.openExternal).not.toHaveBeenCalled();
+    expect(requests).toBe(before);
   });
 
   it("refuses a plain-http Dippr URL that is not local", async () => {
@@ -652,29 +948,31 @@ describe("DipprAppsCommands", () => {
       ),
     ).rejects.toThrow("https");
   });
+
+  it("reads only the flat refusal envelope's own fields", () => {
+    const r = new DipprRefusal("shown", {
+      code: "precondition",
+      detail: "an API key cannot connect an app",
+    });
+    expect(r.byApiKey).toBe(true);
+    expect(
+      new DipprRefusal("an API key cannot connect", { code: "internal" })
+        .byApiKey,
+    ).toBe(false);
+    expect(
+      new DipprRefusal("x", {
+        code: "precondition",
+        detail: "the workspace has no engine yet",
+      }).byApiKey,
+    ).toBe(false);
+  });
 });
 
 describe("Dippr sign-in", () => {
   beforeEach(() => {
-    seen.calls = [];
-    seen.auth = undefined;
-    as.refuseRefresh = false;
-    as.tokenRequests = [];
-    browser.approve = true;
-    browser.opens = true;
-    browser.forgedFirst = false;
-    browser.forgedStatus = 0;
-    as.hold = {};
-    browser.visited = [];
-    secrets = new MemorySecrets();
-    settings({ dipprMcpUrl: mcpUrl });
-    (window as Record<string, unknown>).showQuickPick = jest.fn(
-      async (items: unknown) => (items as unknown[])[0],
-    );
-    (env.openExternal as jest.Mock).mockClear();
-    (window.showErrorMessage as jest.Mock).mockClear();
-    (window.showWarningMessage as jest.Mock).mockReset();
-    (window.showInformationMessage as jest.Mock).mockClear();
+    resetAll();
+    picks = [];
+    answerPicks();
   });
 
   it("signs in through the browser with PKCE and keeps the tokens in SecretStorage", async () => {
@@ -996,7 +1294,9 @@ describe("Dippr sign-in", () => {
 
   it("with only an API key, connect says to sign in and never calls Dippr", async () => {
     settings({ dipprMcpUrl: mcpUrl, dipprApiKey: KEY });
+    const before = requests;
     await commandsUnderTest().connectApp();
+    expect(requests).toBe(before);
     expect(window.showWarningMessage).toHaveBeenCalledWith(
       DIPPR_KEY_ONLY,
       DIPPR_SIGN_IN,
@@ -1008,7 +1308,9 @@ describe("Dippr sign-in", () => {
 
   it("with only an API key, disconnect says to sign in and never calls Dippr", async () => {
     settings({ dipprMcpUrl: mcpUrl, dipprApiKey: KEY });
+    const before = requests;
     await commandsUnderTest().disconnectApp();
+    expect(requests).toBe(before);
     expect(window.showWarningMessage).toHaveBeenCalledWith(
       DIPPR_KEY_ONLY,
       DIPPR_SIGN_IN,
@@ -1022,9 +1324,9 @@ describe("Dippr sign-in", () => {
       async () => DIPPR_SIGN_IN,
     );
     await commandsUnderTest().connectApp();
-    expect(browser.visited).toHaveLength(1);
+    expect(browser.visited).toHaveLength(2);
     expect(browser.visited[0]).toContain("/authorize");
-    expect(env.openExternal).toHaveBeenCalledTimes(1);
+    expect(appLinks()).toEqual([`${origin}/connect/start?s=abc`]);
     expect(seen.calls.map((c) => c.name)).toEqual([
       "list_connectors",
       "connect_connector",

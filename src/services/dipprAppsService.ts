@@ -3,9 +3,17 @@
 // opened in the person's browser) and `disconnect_connector`. The extension never sees a vendor
 // token; it relays the link and Dippr's refusals. Dippr does all of this only for a person signed in
 // with Dippr OAuth (dipprSignIn.ts), never for an API key.
-import type { OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
+import {
+  OAuthClientProvider,
+  UnauthorizedError,
+} from "@modelcontextprotocol/sdk/client/auth.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import {
+  StreamableHTTPClientTransport,
+  StreamableHTTPError,
+} from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
+import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import {
   commands,
   Disposable,
@@ -44,19 +52,29 @@ export type DipprSignIn = {
   message_for_user?: string;
 };
 
+/** A tool call Dippr refused, from its refusal envelope; message is the sentence for the person. */
 export class DipprRefusal extends Error {
   constructor(
     message: string,
-    readonly code?: string,
-    readonly nextAction?: string,
+    readonly details: {
+      /** The envelope's stable code: precondition, unavailable, connector_off, ... */
+      code?: string;
+      /** The envelope's engineer text (`message`). */
+      detail?: string;
+      nextAction?: string;
+      /** Dippr asks people to quote it when they report a problem. */
+      requestId?: string;
+    } = {},
   ) {
     super(message);
     this.name = "DipprRefusal";
   }
-  /** Dippr API keys act as their own service user, not as the person. */
+
+  /** Dippr refuses an API-key caller with code precondition and "an API key cannot ...". */
   get byApiKey(): boolean {
-    return /api key|service user/i.test(
-      `${this.message} ${this.nextAction ?? ""}`,
+    return (
+      this.details.code === "precondition" &&
+      /^an API key cannot\b/i.test(this.details.detail ?? "")
     );
   }
 }
@@ -76,6 +94,11 @@ export const DIPPR_KEY_ONLY =
   "Your Dippr API key acts as its own service user, not as you, so Dippr won't let it connect or disconnect your apps. Sign in to Dippr as yourself.";
 export const DIPPR_SIGNED_IN = "Signed in to Dippr.";
 export const DIPPR_SIGNED_OUT = "Signed out of Dippr.";
+export const DIPPR_SIGN_IN_AGAIN =
+  "Dippr did not accept your sign-in. Sign in to Dippr again.";
+export const DIPPR_COPY_LINK = "Copy sign-in link";
+export const DIPPR_RETRY = "Retry";
+export const DIPPR_REQUEST_TIMEOUT_MS = 30_000;
 
 const text = (v: unknown): string | undefined =>
   typeof v === "string" && v.trim() !== "" ? v.trim() : undefined;
@@ -149,8 +172,9 @@ export function dipprConfig(): DipprConfig | undefined {
 
 const safeUrl = secureUrl;
 
-// Dippr's connector tools. With the workspace's `app_connectors` flag off, Dippr hides all of them
-// but disconnect and withdraw, so a person can always give access back.
+// Dippr's connector tools. With the workspace's `app_connectors` flag off, Dippr hides every one of
+// them from tools/list, yet still runs disconnect and withdraw when called by name, so a person can
+// always give access back.
 const LIST = "list_connectors";
 const DISCONNECT = "disconnect_connector" as const;
 const WITHDRAW = "withdraw_connector_access" as const;
@@ -162,6 +186,53 @@ const CONNECTABLE = ["available", "approved"];
 const REQUESTABLE = "request_access";
 const MAX_REASON = 500;
 
+const record = (v: unknown): Record<string, unknown> | undefined =>
+  v && typeof v === "object" && !Array.isArray(v)
+    ? (v as Record<string, unknown>)
+    : undefined;
+
+/** A tool result's body: structuredContent, else the first text block that is a JSON object. */
+function bodyOf(result: Record<string, unknown>): Record<string, unknown> {
+  const structured = record(result.structuredContent);
+  if (structured) {
+    return structured;
+  }
+  const blocks = Array.isArray(result.content) ? result.content : [];
+  let firstText: string | undefined;
+  for (const block of blocks) {
+    const b = record(block);
+    if (b?.type !== "text" || typeof b.text !== "string") {
+      continue;
+    }
+    firstText ??= b.text;
+    try {
+      const parsed = record(JSON.parse(b.text));
+      if (parsed) {
+        return parsed;
+      }
+    } catch {
+      // Plain text: Dippr's engineer message before the envelope.
+    }
+  }
+  return { message: firstText };
+}
+
+/** POSTs give up after timeoutMs; the long-lived GET stream is left to the SDK. */
+const boundedFetch =
+  (timeoutMs: number): FetchLike =>
+  (input, init) => {
+    if ((init?.method ?? "GET").toUpperCase() === "GET") {
+      return fetch(input, init);
+    }
+    const deadline = AbortSignal.timeout(timeoutMs);
+    return fetch(input, {
+      ...init,
+      signal: init?.signal
+        ? AbortSignal.any([init.signal, deadline])
+        : deadline,
+    });
+  };
+
 /** One MCP session with Dippr for one command. */
 export class DipprAppsClient {
   private toolNames?: Promise<Set<string>>;
@@ -170,21 +241,32 @@ export class DipprAppsClient {
     private readonly client: Client,
     /** Dippr serves its sign-in links on the MCP server's own origin. */
     private readonly origin: string,
+    private readonly timeoutMs: number,
   ) {}
 
   /** authProvider sends the person's Dippr token and refreshes it. */
   static async open(
     mcpUrl: string,
     authProvider: OAuthClientProvider,
+    timeoutMs = DIPPR_REQUEST_TIMEOUT_MS,
   ): Promise<DipprAppsClient> {
     const url = new URL(mcpUrl);
     if (!safeUrl(url)) {
       throw new Error(`The Dippr MCP URL must be https: ${url.origin}`);
     }
-    const transport = new StreamableHTTPClientTransport(url, { authProvider });
+    const transport = new StreamableHTTPClientTransport(url, {
+      authProvider,
+      fetch: boundedFetch(timeoutMs),
+    });
     const client = new Client({ name: "power-user-for-dbt", version: "1" });
-    await client.connect(transport);
-    return new DipprAppsClient(client, url.origin);
+    // The SDK closes the client when initialize fails; this also covers a failed transport start.
+    try {
+      await client.connect(transport, { timeout: timeoutMs });
+    } catch (e) {
+      await client.close().catch(() => undefined);
+      throw e;
+    }
+    return new DipprAppsClient(client, url.origin, timeoutMs);
   }
 
   async close(): Promise<void> {
@@ -195,35 +277,26 @@ export class DipprAppsClient {
     name: string,
     args: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
-    const result = await this.client.callTool({ name, arguments: args });
-    let body: unknown = result.structuredContent;
-    if (!body) {
-      const content = Array.isArray(result.content) ? result.content : [];
-      const first = content.find(
-        (c): c is { type: "text"; text: string } =>
-          typeof c === "object" && c !== null && c.type === "text",
-      );
-      try {
-        body = JSON.parse(first?.text ?? "");
-      } catch {
-        body = { message: first?.text };
-      }
-    }
-    const obj =
-      body && typeof body === "object" ? (body as Record<string, unknown>) : {};
+    const result = await this.client.callTool(
+      { name, arguments: args },
+      undefined,
+      { timeout: this.timeoutMs },
+    );
+    const body = bodyOf(result);
     if (result.isError) {
-      const err = (
-        obj.error && typeof obj.error === "object" ? obj.error : obj
-      ) as Record<string, unknown>;
       throw new DipprRefusal(
-        text(err.message_for_user) ??
-          text(err.message) ??
+        text(body.message_for_user) ??
+          text(body.message) ??
           "Dippr refused the request without a reason.",
-        text(err.code),
-        text(err.next_action),
+        {
+          code: text(body.code),
+          detail: text(body.message),
+          nextAction: text(body.next_action),
+          requestId: text(body.request_id),
+        },
       );
     }
-    return obj;
+    return body;
   }
 
   /**
@@ -278,36 +351,134 @@ export class DipprAppsClient {
     await this.call(REQUEST, reason ? { connector, reason } : { connector });
   }
 
-  /** Whether Dippr offers this tool to the caller now (tools/list, read once per session). */
+  /** Whether Dippr lists this tool to the caller now (tools/list, read once per session). */
   async has(tool: string): Promise<boolean> {
     this.toolNames ??= this.client
-      .listTools()
+      .listTools(undefined, { timeout: this.timeoutMs })
       .then(({ tools }) => new Set(tools.map((t) => t.name)));
     return (await this.toolNames).has(tool);
   }
 
+  /** Called by name: Dippr runs it even while it hides it from tools/list. */
   async disconnect(connector: string): Promise<void> {
     await this.call(DISCONNECT, { connector });
   }
 
-  /** Withdraws the person's pending request for access to an app. */
+  /** Withdraws the person's pending request for access to an app; called by name like disconnect. */
   async withdraw(connector: string): Promise<void> {
     await this.call(WITHDRAW, { connector });
   }
 }
 
+// Notifications render `[text](target)` as a link, including `command:` targets. Text from Dippr
+// (names, messages, next steps) is shown as text: the link syntax is broken apart.
+const plain = (s: string) => s.replace(/\]\s*\(/g, "] (");
+const info = (message: string, ...items: string[]) =>
+  window.showInformationMessage(plain(message), ...items);
+const warn = (message: string, ...items: string[]) =>
+  window.showWarningMessage(plain(message), ...items);
+const fail = (message: string, ...items: string[]) =>
+  window.showErrorMessage(plain(message), ...items);
+
+const NETWORK_CODES = [
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "ETIMEDOUT",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "CERT_HAS_EXPIRED",
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "SELF_SIGNED_CERT_IN_CHAIN",
+];
+
+/** What went wrong, said for the person, and whether signing in again is the fix. */
+function explain(e: unknown, origin: string): { say: string; signIn?: true } {
+  if (e instanceof DipprRefusal) {
+    const next = e.byApiKey ? DIPPR_API_KEY_HINT : e.details.nextAction;
+    const id = e.details.requestId;
+    return {
+      say: [
+        e.message,
+        next ? `Next: ${next}` : "",
+        id ? `(Dippr request id: ${id})` : "",
+      ]
+        .filter(Boolean)
+        .join(" "),
+    };
+  }
+  if (
+    e instanceof UnauthorizedError ||
+    (e instanceof StreamableHTTPError && (e.code === 401 || e.code === 403))
+  ) {
+    return { say: DIPPR_SIGN_IN_AGAIN, signIn: true };
+  }
+  const name = e instanceof Error ? e.name : "";
+  if (
+    (e instanceof McpError && e.code === ErrorCode.RequestTimeout) ||
+    name === "TimeoutError" ||
+    name === "AbortError"
+  ) {
+    return {
+      say: `Dippr at ${origin} did not answer in time. Check your network or proxy, then try again.`,
+    };
+  }
+  const cause = record(record(e)?.cause);
+  const causeName = cause?.name;
+  if (
+    (e instanceof TypeError && /fetch failed/i.test(e.message)) ||
+    NETWORK_CODES.includes(String(cause?.code)) ||
+    causeName === "TimeoutError"
+  ) {
+    return {
+      say: `Could not reach Dippr at ${origin}. Check your network or proxy, and dbt.dipprMcpUrl.`,
+    };
+  }
+  return {
+    say: `Dippr could not finish: ${e instanceof Error ? e.message : String(e)}`,
+  };
+}
+
+/** Shows progress while Dippr is asked something; the person can still use the editor. */
+const busy = <T>(title: string, task: () => Promise<T>): Promise<T> =>
+  Promise.resolve(
+    window.withProgress(
+      { location: ProgressLocation.Notification, title },
+      () => task(),
+    ),
+  );
+
+type Offer = {
+  app: DipprConnector;
+  action: "connect" | "reconnect" | "request";
+};
+
 /** The palette commands: "Connect an app", "Disconnect an app", "Sign in to/out of Dippr". */
 export class DipprAppsCommands {
+  private readonly openClient: (
+    mcpUrl: string,
+    authProvider: OAuthClientProvider,
+    timeoutMs: number,
+  ) => Promise<DipprAppsClient>;
+  private readonly openBrowser: OpenBrowser;
+  private readonly timeoutMs: number;
+
   constructor(
     private readonly secrets: () => SecretStorage,
-    private readonly openClient: (
-      mcpUrl: string,
-      authProvider: OAuthClientProvider,
-    ) => Promise<DipprAppsClient> = DipprAppsClient.open,
-    private readonly openBrowser: OpenBrowser = async (url) =>
+    options: {
+      openClient?: DipprAppsCommands["openClient"];
+      openBrowser?: OpenBrowser;
+      timeoutMs?: number;
+    } = {},
+  ) {
+    this.openClient = options.openClient ?? DipprAppsClient.open;
+    this.openBrowser =
+      options.openBrowser ??
       // A string, not a Uri: a Uri writes the query back re-encoded.
-      env.openExternal(url as unknown as Uri),
-  ) {}
+      (async (url) => env.openExternal(url as unknown as Uri));
+    this.timeoutMs = options.timeoutMs ?? DIPPR_REQUEST_TIMEOUT_MS;
+  }
 
   /** The checked Dippr settings, after telling the person what is missing or wrong. */
   private config(): DipprConfig | undefined {
@@ -315,11 +486,11 @@ export class DipprAppsCommands {
     try {
       cfg = dipprConfig();
     } catch (e) {
-      window.showErrorMessage(e instanceof Error ? e.message : String(e));
+      fail(e instanceof Error ? e.message : String(e));
       return undefined;
     }
     if (!cfg) {
-      window.showWarningMessage(DIPPR_NOT_CONFIGURED);
+      warn(DIPPR_NOT_CONFIGURED);
     }
     return cfg;
   }
@@ -345,10 +516,10 @@ export class DipprAppsCommands {
           this.sessions().signIn(mcpUrl, this.openBrowser, { cancel }),
       );
     } catch (e) {
-      window.showErrorMessage(e instanceof Error ? e.message : String(e));
+      fail(e instanceof Error ? e.message : String(e));
       return false;
     }
-    window.showInformationMessage(DIPPR_SIGNED_IN);
+    info(DIPPR_SIGNED_IN);
     return true;
   }
 
@@ -358,7 +529,7 @@ export class DipprAppsCommands {
       return;
     }
     await this.sessions().signOut(cfg.mcpUrl);
-    window.showInformationMessage(DIPPR_SIGNED_OUT);
+    info(DIPPR_SIGNED_OUT);
   }
 
   /** Asks the person to sign in; true once they have. */
@@ -366,7 +537,7 @@ export class DipprAppsCommands {
     message: string,
     cfg: DipprConfig,
   ): Promise<boolean> {
-    const choice = await window.showWarningMessage(message, DIPPR_SIGN_IN);
+    const choice = await warn(message, DIPPR_SIGN_IN);
     return choice === DIPPR_SIGN_IN && this.signIn(cfg);
   }
 
@@ -390,71 +561,66 @@ export class DipprAppsCommands {
     }
     let client: DipprAppsClient | undefined;
     try {
-      client = await this.openClient(cfg.mcpUrl, sessions.provider(cfg.mcpUrl));
+      client = await busy("Connecting to Dippr…", () =>
+        this.openClient(
+          cfg.mcpUrl,
+          sessions.provider(cfg.mcpUrl),
+          this.timeoutMs,
+        ),
+      );
       await fn(client);
     } catch (e) {
-      if (e instanceof DipprSignInNeeded) {
-        // The sign-in lapsed and could not be refreshed.
-        if (
-          await this.offerSignIn(`${DIPPR_SIGN_IN_NEEDED} Sign in again.`, cfg)
-        ) {
-          window.showInformationMessage(
-            `${DIPPR_SIGNED_IN} Run the command again.`,
-          );
-        }
+      // DipprSignInNeeded: the sign-in lapsed and could not be refreshed.
+      const why =
+        e instanceof DipprSignInNeeded
+          ? { say: `${DIPPR_SIGN_IN_NEEDED} Sign in again.`, signIn: true }
+          : explain(e, new URL(cfg.mcpUrl).origin);
+      if (!why.signIn) {
+        fail(why.say);
         return;
       }
-      const message = e instanceof Error ? e.message : String(e);
-      const refusal = e instanceof DipprRefusal ? e : undefined;
-      const next = refusal?.byApiKey ? DIPPR_API_KEY_HINT : refusal?.nextAction;
-      window.showErrorMessage(next ? `${message} Next: ${next}` : message);
+      if (await this.offerSignIn(why.say, cfg)) {
+        info(`${DIPPR_SIGNED_IN} Run the command again.`);
+      }
     } finally {
       await client?.close();
     }
   }
 
-  private async pick(
+  private async pickToConnect(
     client: DipprAppsClient,
-    keep: (c: DipprConnector) => boolean,
-    placeHolder: string,
-    none: string,
-  ): Promise<DipprConnector | undefined> {
-    const apps = (await client.list()).filter(keep);
-    if (apps.length === 0) {
-      window.showInformationMessage(none);
+  ): Promise<Offer | undefined> {
+    const apps = await busy("Asking Dippr for your apps…", () => client.list());
+    const offers = apps.flatMap((app): Offer[] => {
+      const action = offerFor(app);
+      return action ? [{ app, action }] : [];
+    });
+    if (offers.length === 0) {
+      info("No app is left that you can connect or ask for.");
       return undefined;
     }
     const chosen = await window.showQuickPick(
-      apps.map((a) => ({
-        label: a.name || a.id,
-        description: [
-          a.category,
-          a.state === REQUESTABLE ? "ask an admin for access" : a.state,
-        ]
+      offers.map((o) => ({
+        label: o.app.name || o.app.id,
+        description: [o.app.category, OFFER_LABELS[o.action](o.app)]
           .filter(Boolean)
           .join(" · "),
-        detail: a.summary,
-        app: a,
+        detail: o.app.summary,
+        offer: o,
       })),
-      { placeHolder },
+      { placeHolder: "Connect which app through Dippr?" },
     );
-    return chosen?.app;
+    return chosen?.offer;
   }
 
   async connectApp(): Promise<void> {
     await this.withClient(async (client) => {
-      const app = await this.pick(
-        client,
-        (a) =>
-          !connected(a) &&
-          (CONNECTABLE.includes(a.state) || a.state === REQUESTABLE),
-        "Connect which app through Dippr?",
-        "No app is left that you can connect or ask for.",
-      );
-      if (!app) {
+      const offer = await this.pickToConnect(client);
+      if (!offer) {
         return;
       }
-      if (app.state === REQUESTABLE) {
+      const { app } = offer;
+      if (offer.action === "request") {
         await this.requestAccess(client, app);
         return;
       }
@@ -470,19 +636,55 @@ export class DipprAppsCommands {
         }
         method = chosen.method;
       }
-      const s = await client.connect(app.id, method);
+      const s = await busy(
+        `Asking Dippr to connect ${app.name || app.id}…`,
+        () => client.connect(app.id, method),
+      );
       if (!s.sign_in_url) {
-        window.showInformationMessage(
-          s.message_for_user ?? `${app.name || app.id} is connected.`,
+        info(s.message_for_user ?? `${app.name || app.id} is connected.`);
+        return;
+      }
+      await this.openSignInLink(s.sign_in_url, app, s.message_for_user);
+    });
+  }
+
+  /**
+   * Opens Dippr's one-use link. When VS Code cannot open the browser (a remote window, a
+   * declined prompt), the person can copy the link or try again; the link itself is never logged.
+   */
+  private async openSignInLink(
+    link: string,
+    app: DipprConnector,
+    message?: string,
+  ) {
+    const name = app.name || app.id;
+    for (;;) {
+      let opened = false;
+      try {
+        opened = await this.openBrowser(link);
+      } catch {
+        opened = false;
+      }
+      if (opened) {
+        info(message ?? `Finish connecting ${name} in your browser.`);
+        return;
+      }
+      const choice = await fail(
+        `VS Code could not open your browser to connect ${name}.`,
+        DIPPR_COPY_LINK,
+        DIPPR_RETRY,
+      );
+      if (choice === DIPPR_COPY_LINK) {
+        await env.clipboard.writeText(link);
+        info(
+          `Copied the sign-in link. Open it in your browser to connect ${name}; it works once and expires soon.`,
         );
         return;
       }
-      await env.openExternal(Uri.parse(s.sign_in_url));
-      window.showInformationMessage(
-        s.message_for_user ??
-          `Finish connecting ${app.name || app.id} in your browser.`,
-      );
-    });
+      if (choice !== DIPPR_RETRY) {
+        return;
+      }
+    }
   }
 
   private async requestAccess(client: DipprAppsClient, app: DipprConnector) {
@@ -497,8 +699,10 @@ export class DipprAppsCommands {
     if (reason === undefined) {
       return;
     }
-    await client.requestAccess(app.id, reason.trim());
-    window.showInformationMessage(
+    await busy(`Asking for access to ${name}…`, () =>
+      client.requestAccess(app.id, reason.trim()),
+    );
+    info(
       `Asked your Dippr admin for access to ${name}. Run Connect an app again once they allow it.`,
     );
   }
@@ -509,30 +713,34 @@ export class DipprAppsCommands {
    */
   async disconnectApp(): Promise<void> {
     await this.withClient(async (client) => {
-      const chosen = (await client.has(LIST))
+      const chosen = (await busy("Connecting to Dippr…", () =>
+        client.has(LIST),
+      ))
         ? await this.pickToGiveBack(client)
-        : await this.nameToGiveBack(client);
+        : await this.nameToGiveBack();
       if (!chosen) {
         return;
       }
       const name = chosen.name || chosen.id;
       if (chosen.action === WITHDRAW) {
-        await client.withdraw(chosen.id);
-        window.showInformationMessage(
-          `Your request for access to ${name} was withdrawn.`,
+        await busy(`Withdrawing your request for ${name}…`, () =>
+          client.withdraw(chosen.id),
         );
+        info(`Your request for access to ${name} was withdrawn.`);
         return;
       }
-      await client.disconnect(chosen.id);
-      window.showInformationMessage(`${name} disconnected.`);
+      await busy(`Disconnecting ${name}…`, () => client.disconnect(chosen.id));
+      info(`${name} disconnected.`);
     });
   }
 
   private async pickToGiveBack(
     client: DipprAppsClient,
   ): Promise<GiveBack | undefined> {
-    const apps = (await client.list()).flatMap((a): GiveBack[] => {
-      if (connected(a)) {
+    const apps = (
+      await busy("Asking Dippr for your apps…", () => client.list())
+    ).flatMap((a): GiveBack[] => {
+      if (holdsConnection(a)) {
         return [{ id: a.id, name: a.name, action: DISCONNECT }];
       }
       return a.state === "requested"
@@ -540,9 +748,7 @@ export class DipprAppsCommands {
         : [];
     });
     if (apps.length === 0) {
-      window.showInformationMessage(
-        "No app is connected and no access request is waiting.",
-      );
+      info("No app is connected and no access request is waiting.");
       return undefined;
     }
     const chosen = await window.showQuickPick(
@@ -559,22 +765,8 @@ export class DipprAppsCommands {
     return chosen?.app;
   }
 
-  private async nameToGiveBack(
-    client: DipprAppsClient,
-  ): Promise<GiveBack | undefined> {
-    const actions = [
-      { label: "Disconnect it", action: DISCONNECT },
-      { label: "Withdraw my access request", action: WITHDRAW },
-    ];
-    const offered: typeof actions = [];
-    for (const a of actions) {
-      if (await client.has(a.action)) {
-        offered.push(a);
-      }
-    }
-    if (offered.length === 0) {
-      throw new DipprRefusal(DIPPR_CONNECTORS_OFF);
-    }
+  /** Connectors off: Dippr lists none of its connector tools but runs these two by name. */
+  private async nameToGiveBack(): Promise<GiveBack | undefined> {
     const typed = await window.showInputBox({
       prompt: DIPPR_NAME_THE_APP,
       placeHolder: "linear",
@@ -587,12 +779,13 @@ export class DipprAppsCommands {
     if (!id) {
       return undefined;
     }
-    const chosen =
-      offered.length === 1
-        ? offered[0]
-        : await window.showQuickPick(offered, {
-            placeHolder: `What should Dippr do with ${id}?`,
-          });
+    const chosen = await window.showQuickPick(
+      [
+        { label: "Disconnect it", action: DISCONNECT },
+        { label: "Withdraw my access request", action: WITHDRAW },
+      ],
+      { placeHolder: `What should Dippr do with ${id}?` },
+    );
     return chosen && { id, action: chosen.action };
   }
 }
@@ -610,5 +803,29 @@ const METHOD_LABELS: Record<string, string> = {
 };
 const methodLabel = (m: string) => METHOD_LABELS[m] ?? m;
 
-const connected = (a: DipprConnector) =>
-  a.state === "connected" || a.connection_status === "connected";
+const OFFER_LABELS: Record<Offer["action"], (a: DipprConnector) => string> = {
+  connect: (a) => a.state,
+  reconnect: () => "reconnect",
+  request: () => "ask an admin for access",
+};
+
+/** Connected means the person's own connection works: Dippr's connection_status alone. */
+const connected = (a: DipprConnector) => a.connection_status === "connected";
+
+/** A connection Dippr holds for the person, working or not: one they can disconnect. */
+const holdsConnection = (a: DipprConnector) =>
+  connected(a) || a.connection_status === "reconnect_needed";
+
+/** What Connect offers for an app; undefined when it offers nothing (connected, requested, blocked). */
+function offerFor(a: DipprConnector): Offer["action"] | undefined {
+  if (connected(a)) {
+    return undefined;
+  }
+  if (a.connection_status === "reconnect_needed" || a.state === "connected") {
+    return "reconnect";
+  }
+  if (CONNECTABLE.includes(a.state)) {
+    return "connect";
+  }
+  return a.state === REQUESTABLE ? "request" : undefined;
+}
