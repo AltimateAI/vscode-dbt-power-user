@@ -59,6 +59,8 @@ export const DIPPR_CONNECTORS_OFF =
   "Connectors aren't enabled for this Dippr workspace. Ask your Dippr admin.";
 export const DIPPR_API_KEY_HINT =
   "Dippr API keys act as their own service user, not as you. Sign in to Dippr as yourself (Altimate: Sign in to Dippr), then try again.";
+export const DIPPR_NAME_THE_APP =
+  "Connectors are off for this Dippr workspace, so Dippr can't list your apps, but you can still disconnect one or withdraw a request. Enter the app's id.";
 export const DIPPR_SIGN_IN = "Sign in to Dippr";
 export const DIPPR_SIGN_IN_NEEDED =
   "Connecting and disconnecting your apps needs you signed in to Dippr as yourself.";
@@ -84,8 +86,18 @@ export function dipprConfig(): DipprConfig | undefined {
 
 const safeUrl = secureUrl;
 
+// Dippr's connector tools. With the workspace's `app_connectors` flag off, Dippr hides all of them
+// but disconnect and withdraw, so a person can always give access back.
+const LIST = "list_connectors";
+const DISCONNECT = "disconnect_connector" as const;
+const WITHDRAW = "withdraw_connector_access" as const;
+// A Dippr catalog id, as connect_connector and disconnect_connector accept it.
+const APP_ID = /^[a-z0-9][a-z0-9-]*$/;
+
 /** One MCP session with Dippr for one command. */
 export class DipprAppsClient {
+  private toolNames?: Promise<Set<string>>;
+
   private constructor(private readonly client: Client) {}
 
   /** authProvider sends the person's Dippr token and refreshes it. */
@@ -147,11 +159,10 @@ export class DipprAppsClient {
    * a missing list_connectors means connectors are off, not that Dippr is broken.
    */
   async list(): Promise<DipprConnector[]> {
-    const { tools } = await this.client.listTools();
-    if (!tools.some((t) => t.name === "list_connectors")) {
+    if (!(await this.has(LIST))) {
       throw new DipprRefusal(DIPPR_CONNECTORS_OFF);
     }
-    const body = await this.call("list_connectors", {});
+    const body = await this.call(LIST, {});
     if (!Array.isArray(body.connectors)) {
       throw new Error("Dippr's list_connectors answer was not understood.");
     }
@@ -180,8 +191,21 @@ export class DipprAppsClient {
     };
   }
 
+  /** Whether Dippr offers this tool to the caller now (tools/list, read once per session). */
+  async has(tool: string): Promise<boolean> {
+    this.toolNames ??= this.client
+      .listTools()
+      .then(({ tools }) => new Set(tools.map((t) => t.name)));
+    return (await this.toolNames).has(tool);
+  }
+
   async disconnect(connector: string): Promise<void> {
-    await this.call("disconnect_connector", { connector });
+    await this.call(DISCONNECT, { connector });
+  }
+
+  /** Withdraws the person's pending request for access to an app. */
+  async withdraw(connector: string): Promise<void> {
+    await this.call(WITHDRAW, { connector });
   }
 }
 
@@ -338,22 +362,105 @@ export class DipprAppsCommands {
     });
   }
 
+  /**
+   * Disconnects an app or withdraws an access request. Dippr keeps both working with connectors
+   * off, when it cannot list apps, so then the person names the app instead of picking it.
+   */
   async disconnectApp(): Promise<void> {
     await this.withClient(async (client) => {
-      const app = await this.pick(
-        client,
-        connected,
-        "Disconnect which app?",
-        "No app is connected.",
-      );
-      if (!app) {
+      const chosen = (await client.has(LIST))
+        ? await this.pickToGiveBack(client)
+        : await this.nameToGiveBack(client);
+      if (!chosen) {
         return;
       }
-      await client.disconnect(app.id);
-      window.showInformationMessage(`${app.name || app.id} disconnected.`);
+      const name = chosen.name || chosen.id;
+      if (chosen.action === WITHDRAW) {
+        await client.withdraw(chosen.id);
+        window.showInformationMessage(
+          `Your request for access to ${name} was withdrawn.`,
+        );
+        return;
+      }
+      await client.disconnect(chosen.id);
+      window.showInformationMessage(`${name} disconnected.`);
     });
   }
+
+  private async pickToGiveBack(
+    client: DipprAppsClient,
+  ): Promise<GiveBack | undefined> {
+    const apps = (await client.list()).flatMap((a): GiveBack[] => {
+      if (connected(a)) {
+        return [{ id: a.id, name: a.name, action: DISCONNECT }];
+      }
+      return a.state === "requested"
+        ? [{ id: a.id, name: a.name, action: WITHDRAW }]
+        : [];
+    });
+    if (apps.length === 0) {
+      window.showInformationMessage(
+        "No app is connected and no access request is waiting.",
+      );
+      return undefined;
+    }
+    const chosen = await window.showQuickPick(
+      apps.map((a) => ({
+        label: a.name || a.id,
+        description:
+          a.action === WITHDRAW
+            ? "access requested · withdraw the request"
+            : "connected · disconnect",
+        app: a,
+      })),
+      { placeHolder: "Disconnect which app?" },
+    );
+    return chosen?.app;
+  }
+
+  private async nameToGiveBack(
+    client: DipprAppsClient,
+  ): Promise<GiveBack | undefined> {
+    const actions = [
+      { label: "Disconnect it", action: DISCONNECT },
+      { label: "Withdraw my access request", action: WITHDRAW },
+    ];
+    const offered: typeof actions = [];
+    for (const a of actions) {
+      if (await client.has(a.action)) {
+        offered.push(a);
+      }
+    }
+    if (offered.length === 0) {
+      throw new DipprRefusal(DIPPR_CONNECTORS_OFF);
+    }
+    const typed = await window.showInputBox({
+      prompt: DIPPR_NAME_THE_APP,
+      placeHolder: "linear",
+      validateInput: (v) =>
+        APP_ID.test(v.trim())
+          ? undefined
+          : "An app id is lowercase letters, digits and hyphens.",
+    });
+    const id = typed?.trim();
+    if (!id) {
+      return undefined;
+    }
+    const chosen =
+      offered.length === 1
+        ? offered[0]
+        : await window.showQuickPick(offered, {
+            placeHolder: `What should Dippr do with ${id}?`,
+          });
+    return chosen && { id, action: chosen.action };
+  }
 }
+
+type GiveBack = {
+  id: string;
+  name?: string;
+  action: typeof DISCONNECT | typeof WITHDRAW;
+};
 
 const METHOD_LABELS: Record<string, string> = {
   oauth: "Sign in with the app",

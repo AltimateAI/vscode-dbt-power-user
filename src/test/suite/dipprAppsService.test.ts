@@ -40,6 +40,8 @@ let mcpUrl = "";
 let refuseConnect = false;
 // Dippr's app_connectors flag off: its connector tools are hidden from tools/list.
 let connectorsOff = false;
+// Apps listed after Linear and GitHub.
+let extraApps: Record<string, unknown>[] = [];
 
 // The fake Dippr authorization server: one client, PKCE, and refresh tokens.
 const as = {
@@ -76,9 +78,15 @@ function fakeDippr(byKey: boolean): Server {
     { capabilities: { tools: {} } },
   );
   s.setRequestHandler(ListToolsRequestSchema, async () => ({
+    // Dippr keeps disconnect and withdraw with connectors off.
     tools: (connectorsOff
-      ? ["run_sql"]
-      : ["list_connectors", "connect_connector", "disconnect_connector"]
+      ? ["run_sql", "disconnect_connector", "withdraw_connector_access"]
+      : [
+          "list_connectors",
+          "connect_connector",
+          "disconnect_connector",
+          "withdraw_connector_access",
+        ]
     ).map((name) => ({ name, inputSchema: { type: "object" as const } })),
   }));
   s.setRequestHandler(CallToolRequestSchema, async (req) => {
@@ -104,6 +112,7 @@ function fakeDippr(byKey: boolean): Server {
             state: "connected",
             connection_status: "connected",
           },
+          ...extraApps,
         ],
       });
     }
@@ -128,7 +137,10 @@ function fakeDippr(byKey: boolean): Server {
         message_for_user: "Open this link to connect Linear.",
       });
     }
-    return answer({ connector: args.connector, state: "not_connected" });
+    if (req.params.name === "withdraw_connector_access") {
+      return answer({ connector: args.connector, state: "request_access" });
+    }
+    return answer({ connector: args.connector, state: "available" });
   });
   return s;
 }
@@ -312,6 +324,7 @@ describe("DipprAppsCommands", () => {
     seen.auth = undefined;
     refuseConnect = false;
     connectorsOff = false;
+    extraApps = [];
     as.refuseRefresh = false;
     as.tokenRequests = [];
     browser.approve = true;
@@ -390,6 +403,88 @@ describe("DipprAppsCommands", () => {
     expect(seen.calls[seen.calls.length - 1]).toEqual({
       name: "disconnect_connector",
       args: { connector: "github" },
+    });
+  });
+
+  it("disconnect offers a requested app as a request to withdraw", async () => {
+    await signedIn();
+    extraApps = [{ id: "jira", name: "Jira", state: "requested" }];
+    pickIndex = 1;
+    await commandsUnderTest().disconnectApp();
+    const items = (window.showQuickPick as jest.Mock).mock.calls[0][0] as {
+      label: string;
+      description: string;
+    }[];
+    expect(items.map((i) => [i.label, i.description])).toEqual([
+      ["GitHub", "connected · disconnect"],
+      ["Jira", "access requested · withdraw the request"],
+    ]);
+    expect(seen.calls).toEqual([
+      { name: "list_connectors", args: {} },
+      { name: "withdraw_connector_access", args: { connector: "jira" } },
+    ]);
+    expect(window.showInformationMessage).toHaveBeenCalledWith(
+      "Your request for access to Jira was withdrawn.",
+    );
+  });
+
+  describe("with connectors off", () => {
+    let typed: string | undefined;
+    let validate: ((v: string) => string | undefined) | undefined;
+    beforeEach(async () => {
+      await signedIn();
+      connectorsOff = true;
+      typed = "linear";
+      validate = undefined;
+      (window as Record<string, unknown>).showInputBox = jest.fn(
+        async (o: unknown) => {
+          validate = (o as { validateInput: typeof validate }).validateInput;
+          return typed;
+        },
+      );
+    });
+
+    it("disconnect asks for the app's id and disconnects without listing", async () => {
+      await commandsUnderTest().disconnectApp();
+      expect(window.showErrorMessage).not.toHaveBeenCalled();
+      expect(seen.calls).toEqual([
+        { name: "disconnect_connector", args: { connector: "linear" } },
+      ]);
+      expect(window.showInformationMessage).toHaveBeenCalledWith(
+        "linear disconnected.",
+      );
+    });
+
+    it("withdraws an access request named by id", async () => {
+      pickIndex = 1;
+      await commandsUnderTest().disconnectApp();
+      expect(seen.calls).toEqual([
+        { name: "withdraw_connector_access", args: { connector: "linear" } },
+      ]);
+    });
+
+    it("a cancelled id entry calls nothing", async () => {
+      typed = undefined;
+      await commandsUnderTest().disconnectApp();
+      expect(seen.calls).toEqual([]);
+    });
+
+    it("only accepts a Dippr app id", async () => {
+      typed = undefined;
+      await commandsUnderTest().disconnectApp();
+      expect(validate?.("linear")).toBeUndefined();
+      expect(validate?.("jira-server")).toBeUndefined();
+      expect(validate?.("Linear")).toBeTruthy();
+      expect(validate?.("../x")).toBeTruthy();
+      expect(validate?.("")).toBeTruthy();
+    });
+
+    it("connect still says connectors are off", async () => {
+      await commandsUnderTest().connectApp();
+      expect(window.showErrorMessage).toHaveBeenCalledWith(
+        DIPPR_CONNECTORS_OFF,
+      );
+      expect(seen.calls).toEqual([]);
     });
   });
 
