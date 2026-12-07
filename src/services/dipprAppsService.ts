@@ -30,9 +30,10 @@ export type DipprConnector = {
   sign_in_methods?: string[];
 };
 
+/** A sign-in link to open, or no link when Dippr connected the app at once (method none). */
 export type DipprSignIn = {
   connector: string;
-  sign_in_url: string;
+  sign_in_url?: string;
   message_for_user?: string;
 };
 
@@ -93,12 +94,21 @@ const DISCONNECT = "disconnect_connector" as const;
 const WITHDRAW = "withdraw_connector_access" as const;
 // A Dippr catalog id, as connect_connector and disconnect_connector accept it.
 const APP_ID = /^[a-z0-9][a-z0-9-]*$/;
+const REQUEST = "request_connector_access";
+// list_connectors states connect_connector accepts; request_access goes to REQUEST instead.
+const CONNECTABLE = ["available", "approved"];
+const REQUESTABLE = "request_access";
+const MAX_REASON = 500;
 
 /** One MCP session with Dippr for one command. */
 export class DipprAppsClient {
   private toolNames?: Promise<Set<string>>;
 
-  private constructor(private readonly client: Client) {}
+  private constructor(
+    private readonly client: Client,
+    /** Dippr serves its sign-in links on the MCP server's own origin. */
+    private readonly origin: string,
+  ) {}
 
   /** authProvider sends the person's Dippr token and refreshes it. */
   static async open(
@@ -112,7 +122,7 @@ export class DipprAppsClient {
     const transport = new StreamableHTTPClientTransport(url, { authProvider });
     const client = new Client({ name: "power-user-for-dbt", version: "1" });
     await client.connect(transport);
-    return new DipprAppsClient(client);
+    return new DipprAppsClient(client, url.origin);
   }
 
   async close(): Promise<void> {
@@ -178,17 +188,32 @@ export class DipprAppsClient {
       "connect_connector",
       method ? { connector, method } : { connector },
     );
+    const done = {
+      connector: text(body.connector) ?? connector,
+      message_for_user: text(body.message_for_user),
+    };
     const link = text(body.sign_in_url);
-    if (!link || !safeUrl(new URL(link))) {
+    if (!link && body.state === "connected") {
+      return done;
+    }
+    let url: URL | undefined;
+    try {
+      url = link ? new URL(link) : undefined;
+    } catch {
+      url = undefined;
+    }
+    // Only a link on this Dippr's own origin is opened: anything else is not Dippr's sign-in.
+    if (!url || !safeUrl(url) || url.origin !== this.origin) {
       throw new DipprRefusal(
         "Dippr returned no usable sign-in link, so nothing was opened.",
       );
     }
-    return {
-      connector: text(body.connector) ?? connector,
-      sign_in_url: link,
-      message_for_user: text(body.message_for_user),
-    };
+    return { ...done, sign_in_url: url.toString() };
+  }
+
+  /** Asks a workspace admin to allow an app whose state is request_access. */
+  async requestAccess(connector: string, reason: string): Promise<void> {
+    await this.call(REQUEST, reason ? { connector, reason } : { connector });
   }
 
   /** Whether Dippr offers this tool to the caller now (tools/list, read once per session). */
@@ -321,7 +346,12 @@ export class DipprAppsCommands {
     const chosen = await window.showQuickPick(
       apps.map((a) => ({
         label: a.name || a.id,
-        description: a.category ? `${a.category} · ${a.state}` : a.state,
+        description: [
+          a.category,
+          a.state === REQUESTABLE ? "ask an admin for access" : a.state,
+        ]
+          .filter(Boolean)
+          .join(" · "),
         detail: a.summary,
         app: a,
       })),
@@ -334,11 +364,17 @@ export class DipprAppsCommands {
     await this.withClient(async (client) => {
       const app = await this.pick(
         client,
-        (a) => !connected(a) && a.state !== "blocked",
+        (a) =>
+          !connected(a) &&
+          (CONNECTABLE.includes(a.state) || a.state === REQUESTABLE),
         "Connect which app through Dippr?",
-        "Every app you can connect is already connected.",
+        "No app is left that you can connect or ask for.",
       );
       if (!app) {
+        return;
+      }
+      if (app.state === REQUESTABLE) {
+        await this.requestAccess(client, app);
         return;
       }
       const methods = app.sign_in_methods ?? [];
@@ -354,12 +390,36 @@ export class DipprAppsCommands {
         method = chosen.method;
       }
       const s = await client.connect(app.id, method);
+      if (!s.sign_in_url) {
+        window.showInformationMessage(
+          s.message_for_user ?? `${app.name || app.id} is connected.`,
+        );
+        return;
+      }
       await env.openExternal(Uri.parse(s.sign_in_url));
       window.showInformationMessage(
         s.message_for_user ??
           `Finish connecting ${app.name || app.id} in your browser.`,
       );
     });
+  }
+
+  private async requestAccess(client: DipprAppsClient, app: DipprConnector) {
+    const name = app.name || app.id;
+    const reason = await window.showInputBox({
+      prompt: `Your workspace admin must allow ${name} first. Why do you need it? Admins see this (optional).`,
+      validateInput: (v) =>
+        [...v.trim()].length > MAX_REASON
+          ? `Keep the reason to ${MAX_REASON} characters.`
+          : undefined,
+    });
+    if (reason === undefined) {
+      return;
+    }
+    await client.requestAccess(app.id, reason.trim());
+    window.showInformationMessage(
+      `Asked your Dippr admin for access to ${name}. Run Connect an app again once they allow it.`,
+    );
   }
 
   /**

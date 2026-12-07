@@ -42,6 +42,8 @@ let refuseConnect = false;
 let connectorsOff = false;
 // Apps listed after Linear and GitHub.
 let extraApps: Record<string, unknown>[] = [];
+// connect_connector's answer; undefined is a sign-in link on Dippr's own origin.
+let connectReply: Record<string, unknown> | undefined;
 
 // The fake Dippr authorization server: one client, PKCE, and refresh tokens.
 const as = {
@@ -85,6 +87,7 @@ function fakeDippr(byKey: boolean): Server {
           "list_connectors",
           "connect_connector",
           "disconnect_connector",
+          "request_connector_access",
           "withdraw_connector_access",
         ]
     ).map((name) => ({ name, inputSchema: { type: "object" as const } })),
@@ -131,10 +134,19 @@ function fakeDippr(byKey: boolean): Server {
           true,
         );
       }
+      return answer(
+        connectReply ?? {
+          connector: args.connector,
+          sign_in_url: `${origin}/connect/start?s=abc`,
+          message_for_user: "Open this link to connect Linear.",
+        },
+      );
+    }
+    if (req.params.name === "request_connector_access") {
       return answer({
         connector: args.connector,
-        sign_in_url: "https://acme.app.dippr.ai/connect/start?s=abc",
-        message_for_user: "Open this link to connect Linear.",
+        state: "requested",
+        request_id: "req-1",
       });
     }
     if (req.params.name === "withdraw_connector_access") {
@@ -325,6 +337,7 @@ describe("DipprAppsCommands", () => {
     refuseConnect = false;
     connectorsOff = false;
     extraApps = [];
+    connectReply = undefined;
     as.refuseRefresh = false;
     as.tokenRequests = [];
     browser.approve = true;
@@ -365,7 +378,7 @@ describe("DipprAppsCommands", () => {
       args: { connector: "linear", method: "oauth" },
     });
     expect(String((env.openExternal as jest.Mock).mock.calls[0][0])).toContain(
-      "https://acme.app.dippr.ai/connect/start?s=abc",
+      `${origin}/connect/start?s=abc`,
     );
     expect(window.showInformationMessage).toHaveBeenCalledWith(
       "Open this link to connect Linear.",
@@ -404,6 +417,100 @@ describe("DipprAppsCommands", () => {
       name: "disconnect_connector",
       args: { connector: "github" },
     });
+  });
+
+  it("offers only apps Dippr will connect, and apps to ask an admin for", async () => {
+    await signedIn();
+    extraApps = [
+      { id: "notion", name: "Notion", state: "request_access" },
+      { id: "jira", name: "Jira", state: "requested" },
+      { id: "box", name: "Box", state: "blocked" },
+      { id: "slack", name: "Slack", state: "approved" },
+      { id: "odd", name: "Odd", state: "something_new" },
+    ];
+    pickIndex = 99;
+    await commandsUnderTest().connectApp();
+    const items = (window.showQuickPick as jest.Mock).mock.calls[0][0] as {
+      label: string;
+      description: string;
+    }[];
+    expect(items.map((i) => [i.label, i.description])).toEqual([
+      ["Linear", "Issue tracking · available"],
+      ["Notion", "ask an admin for access"],
+      ["Slack", "approved"],
+    ]);
+  });
+
+  it("asks an admin for a request_access app instead of connecting it", async () => {
+    await signedIn();
+    extraApps = [{ id: "notion", name: "Notion", state: "request_access" }];
+    pickIndex = 1;
+    let validate: ((v: string) => string | undefined) | undefined;
+    (window as Record<string, unknown>).showInputBox = jest.fn(
+      async (o: unknown) => {
+        validate = (o as { validateInput: typeof validate }).validateInput;
+        return "  Sprint planning  ";
+      },
+    );
+    await commandsUnderTest().connectApp();
+    expect(seen.calls).toEqual([
+      { name: "list_connectors", args: {} },
+      {
+        name: "request_connector_access",
+        args: { connector: "notion", reason: "Sprint planning" },
+      },
+    ]);
+    expect(env.openExternal).not.toHaveBeenCalled();
+    expect(validate?.("x".repeat(500))).toBeUndefined();
+    expect(validate?.("x".repeat(501))).toBeTruthy();
+  });
+
+  it("a cancelled access request asks for nothing", async () => {
+    await signedIn();
+    extraApps = [{ id: "notion", name: "Notion", state: "request_access" }];
+    pickIndex = 1;
+    (window as Record<string, unknown>).showInputBox = jest.fn(
+      async () => undefined,
+    );
+    await commandsUnderTest().connectApp();
+    expect(seen.calls.map((c) => c.name)).toEqual(["list_connectors"]);
+  });
+
+  it("refuses a sign-in link that is not on the Dippr host, opening nothing", async () => {
+    await signedIn();
+    connectReply = {
+      connector: "linear",
+      sign_in_url: "https://dippr.example.com/connect/start?s=abc",
+    };
+    await commandsUnderTest().connectApp();
+    expect(env.openExternal).not.toHaveBeenCalled();
+    expect(window.showErrorMessage).toHaveBeenCalledWith(
+      "Dippr returned no usable sign-in link, so nothing was opened.",
+    );
+  });
+
+  it("a malformed sign-in link is a clear refusal, not a TypeError", async () => {
+    await signedIn();
+    connectReply = { connector: "linear", sign_in_url: "not a url" };
+    await commandsUnderTest().connectApp();
+    expect(env.openExternal).not.toHaveBeenCalled();
+    expect(window.showErrorMessage).toHaveBeenCalledWith(
+      "Dippr returned no usable sign-in link, so nothing was opened.",
+    );
+  });
+
+  it("an app Dippr connects at once opens nothing and says so", async () => {
+    await signedIn();
+    connectReply = {
+      connector: "linear",
+      method: "none",
+      state: "connected",
+      message_for_user: "Linear is on.",
+    };
+    await commandsUnderTest().connectApp();
+    expect(env.openExternal).not.toHaveBeenCalled();
+    expect(window.showErrorMessage).not.toHaveBeenCalled();
+    expect(window.showInformationMessage).toHaveBeenCalledWith("Linear is on.");
   });
 
   it("disconnect offers a requested app as a request to withdraw", async () => {
