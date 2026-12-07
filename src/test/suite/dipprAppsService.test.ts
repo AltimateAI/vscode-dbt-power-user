@@ -1,5 +1,6 @@
 import {
   afterAll,
+  afterEach,
   beforeAll,
   beforeEach,
   describe,
@@ -30,7 +31,7 @@ import {
   DipprAppsCommands,
   watchDipprConfigured,
 } from "../../services/dipprAppsService";
-import { DipprSessions } from "../../services/dipprSignIn";
+import { BROWSER_NOT_OPENED, DipprSessions } from "../../services/dipprSignIn";
 
 const KEY = "alt_fixture-dippr-key-xxxx";
 const seen: { auth?: string; calls: { name: string; args: unknown }[] } = {
@@ -55,7 +56,11 @@ const as = {
   minted: 0,
   refuseRefresh: false,
   tokenRequests: [] as Record<string, string>[],
+  // A path whose answer waits for this promise: a slow or stalled Dippr.
+  hold: {} as Record<string, Promise<void>>,
 };
+// Every HTTP request the fake Dippr received, whatever it was for.
+let requests = 0;
 const mint = () => {
   as.minted += 1;
   const access = `at-${as.minted}`;
@@ -236,7 +241,9 @@ async function authServer(
 
 beforeAll(async () => {
   server = http.createServer(async (req, res) => {
+    requests += 1;
     const path = new URL(req.url ?? "/", "http://x").pathname;
+    await as.hold[path];
     if (await authServer(req, res, path)) {
       return;
     }
@@ -289,15 +296,22 @@ const saved = async () => sessions().load(mcpUrl);
 
 // What the person's browser does at Dippr's sign-in page: approve and return to the loopback.
 const browser = {
+  /** What VS Code's openExternal answers: false when it could not open the browser. */
+  opens: true,
   approve: true,
-  wrongState: false,
+  /** Another local process answers the loopback first, with the wrong state. */
+  forgedFirst: false,
+  forgedStatus: 0,
   visited: [] as string[],
 };
-async function fakeBrowser(url: string) {
+async function fakeBrowser(url: string): Promise<boolean> {
   browser.visited.push(url);
+  if (!browser.opens) {
+    return false;
+  }
   const u = new URL(url);
   if (!browser.approve || u.origin + u.pathname !== `${origin}/authorize`) {
-    return;
+    return true;
   }
   const redirect = u.searchParams.get("redirect_uri")!;
   const code = `code-${as.codes.size + 1}`;
@@ -307,11 +321,14 @@ async function fakeBrowser(url: string) {
   });
   const back = new URL(redirect);
   back.searchParams.set("code", code);
-  back.searchParams.set(
-    "state",
-    browser.wrongState ? "forged" : u.searchParams.get("state")!,
-  );
+  if (browser.forgedFirst) {
+    const forged = new URL(back);
+    forged.searchParams.set("state", "forged");
+    browser.forgedStatus = (await fetch(forged)).status;
+  }
+  back.searchParams.set("state", u.searchParams.get("state")!);
   await fetch(back);
+  return true;
 }
 
 /** A person already signed in: tokens from an earlier sign-in. */
@@ -343,7 +360,10 @@ describe("DipprAppsCommands", () => {
     as.refuseRefresh = false;
     as.tokenRequests = [];
     browser.approve = true;
-    browser.wrongState = false;
+    browser.opens = true;
+    browser.forgedFirst = false;
+    browser.forgedStatus = 0;
+    as.hold = {};
     browser.visited = [];
     secrets = new MemorySecrets();
     pickIndex = 0;
@@ -641,7 +661,10 @@ describe("Dippr sign-in", () => {
     as.refuseRefresh = false;
     as.tokenRequests = [];
     browser.approve = true;
-    browser.wrongState = false;
+    browser.opens = true;
+    browser.forgedFirst = false;
+    browser.forgedStatus = 0;
+    as.hold = {};
     browser.visited = [];
     secrets = new MemorySecrets();
     settings({ dipprMcpUrl: mcpUrl });
@@ -686,16 +709,228 @@ describe("Dippr sign-in", () => {
     ]);
   });
 
-  it("a sign-in answer with another state is ignored and keeps no tokens", async () => {
-    browser.wrongState = true;
-    expect(await commandsUnderTest().signIn()).toBe(false);
-    expect(window.showErrorMessage).toHaveBeenCalledWith(
-      expect.stringContaining("did not match this sign-in"),
-    );
-    expect((await saved()).tokens).toBeUndefined();
+  it("turns away an answer with another state with a 400 and keeps waiting for Dippr's", async () => {
+    browser.forgedFirst = true;
+    expect(await commandsUnderTest().signIn()).toBe(true);
+    expect(browser.forgedStatus).toBe(400);
     expect(
-      as.tokenRequests.some((r) => r.grant_type === "authorization_code"),
-    ).toBe(false);
+      as.tokenRequests.filter((r) => r.grant_type === "authorization_code"),
+    ).toHaveLength(1);
+    expect((await saved()).tokens?.access_token).toMatch(/^at-/);
+  });
+
+  it("says so at once when VS Code cannot open the browser", async () => {
+    browser.opens = false;
+    const started = Date.now();
+    expect(await commandsUnderTest().signIn()).toBe(false);
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(window.showErrorMessage).toHaveBeenCalledWith(BROWSER_NOT_OPENED);
+    expect((await saved()).tokens).toBeUndefined();
+  });
+
+  describe("cancel and timeout", () => {
+    let release: () => void;
+    const holdPath = (path: string) => {
+      as.hold[path] = new Promise<void>((ok) => (release = ok));
+    };
+    const cancelToken = () => {
+      const listeners: (() => void)[] = [];
+      return {
+        token: {
+          isCancellationRequested: false,
+          onCancellationRequested: (fn: () => void) => {
+            listeners.push(fn);
+            return { dispose: () => undefined };
+          },
+        },
+        cancel: () => listeners.forEach((fn) => fn()),
+      };
+    };
+    afterEach(() => release?.());
+
+    it("Cancel during discovery stops the sign-in and opens no browser", async () => {
+      holdPath("/.well-known/oauth-authorization-server");
+      const c = cancelToken();
+      const signing = sessions().signIn(mcpUrl, fakeBrowser, {
+        cancel: c.token as never,
+      });
+      await new Promise((r) => setTimeout(r, 50));
+      c.cancel();
+      await expect(signing).rejects.toThrow("cancelled");
+      release();
+      await new Promise((r) => setTimeout(r, 50));
+      expect(browser.visited).toEqual([]);
+      expect((await saved()).tokens).toBeUndefined();
+    });
+
+    it("the timeout covers a stalled token exchange, and a late answer saves nothing", async () => {
+      holdPath("/token");
+      await expect(
+        sessions().signIn(mcpUrl, fakeBrowser, { timeoutMs: 300 }),
+      ).rejects.toThrow("timed out");
+      release();
+      await new Promise((r) => setTimeout(r, 100));
+      expect(browser.visited).toHaveLength(1);
+      expect((await saved()).tokens).toBeUndefined();
+    });
+  });
+
+  it("a token exchange that answers after the timeout saves nothing", async () => {
+    // Even when the network call is not aborted, the stopped sign-in saves no tokens.
+    let release!: () => void;
+    as.hold["/token"] = new Promise<void>((ok) => (release = ok));
+    const realFetch = global.fetch;
+    global.fetch = ((input: string | URL, init?: RequestInit) =>
+      realFetch(input, { ...init, signal: undefined })) as typeof fetch;
+    try {
+      await expect(
+        sessions().signIn(mcpUrl, fakeBrowser, { timeoutMs: 300 }),
+      ).rejects.toThrow("timed out");
+      release();
+      await new Promise((r) => setTimeout(r, 200));
+    } finally {
+      global.fetch = realFetch;
+    }
+    expect(
+      as.tokenRequests.filter((r) => r.grant_type === "authorization_code"),
+    ).toHaveLength(1);
+    expect((await saved()).tokens).toBeUndefined();
+  });
+
+  it("a sign-out during a sign-in is not undone when the sign-in finishes", async () => {
+    let release!: () => void;
+    as.hold["/token"] = new Promise<void>((ok) => (release = ok));
+    const signing = sessions().signIn(mcpUrl, fakeBrowser);
+    while (!browser.visited.length) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    await new Promise((r) => setTimeout(r, 50));
+    await sessions().signOut(mcpUrl);
+    release();
+    await signing;
+    expect(secrets.data.size).toBe(0);
+  });
+
+  it("a refresh that lands after Sign out does not sign the person back in", async () => {
+    await signedIn();
+    const provider = sessions().provider(mcpUrl);
+    await sessions().signOut(mcpUrl);
+    await provider.saveTokens({ access_token: "late", token_type: "Bearer" });
+    expect(secrets.data.size).toBe(0);
+  });
+
+  it("a refused refresh clears only the tokens it read, not newer ones", async () => {
+    const t = await signedIn();
+    const provider = sessions().provider(mcpUrl);
+    await provider.tokens();
+    await sessions().update(mcpUrl, {
+      tokens: { access_token: "newer", token_type: "Bearer" },
+    });
+    await provider.invalidateCredentials?.("tokens");
+    expect((await saved()).tokens?.access_token).toBe("newer");
+    expect(t.access_token).not.toBe("newer");
+  });
+
+  it("a refused refresh clears the tokens it read", async () => {
+    await signedIn();
+    const provider = sessions().provider(mcpUrl);
+    await provider.tokens();
+    await provider.invalidateCredentials?.("tokens");
+    const kept = await saved();
+    expect(kept.tokens).toBeUndefined();
+    expect(kept.client?.client_id).toBe("cid-1");
+  });
+
+  it("writes to one sign-in run one at a time, so none is lost", async () => {
+    const slow = new MemorySecrets();
+    const get = slow.get;
+    // Reads now, answers later: two unserialised writes would each miss the other's change.
+    slow.get = async (k: string) => {
+      const value = await get(k);
+      await new Promise((r) => setTimeout(r, 20));
+      return value;
+    };
+    const s1 = new DipprSessions(slow as unknown as SecretStorage);
+    const s2 = new DipprSessions(slow as unknown as SecretStorage);
+    await Promise.all([
+      s1.update(mcpUrl, { client: { client_id: "c" } as never }),
+      s2.update(mcpUrl, {
+        tokens: { access_token: "a", token_type: "Bearer" },
+      }),
+    ]);
+    const kept = await s1.load(mcpUrl);
+    expect(kept.client?.client_id).toBe("c");
+    expect(kept.tokens?.access_token).toBe("a");
+  });
+
+  it("signs in to the Dippr the command uses, even if the setting changes meanwhile", async () => {
+    const other = "https://elsewhere.example.com/mcp";
+    (window.showWarningMessage as jest.Mock).mockImplementation(async () => {
+      settings({ dipprMcpUrl: other });
+      return DIPPR_SIGN_IN;
+    });
+    await commandsUnderTest().connectApp();
+    expect(new URL(browser.visited[0]).origin).toBe(origin);
+    expect((await saved()).tokens?.access_token).toMatch(/^at-/);
+    expect(seen.calls.map((c) => c.name)).toEqual([
+      "list_connectors",
+      "connect_connector",
+    ]);
+  });
+
+  describe("an unusable Dippr URL", () => {
+    it.each([
+      ["dippr.example.com/mcp", "dbt.dipprMcpUrl is not a URL"],
+      ["http://dippr.example.com/mcp", "dbt.dipprMcpUrl must be an https URL"],
+      [
+        "https://me:pw@dippr.example.com/mcp",
+        "without a user name or password",
+      ],
+    ])(
+      "%s is named, and nothing is called, signed in or signed out",
+      async (value, said) => {
+        settings({ dipprMcpUrl: value });
+        await signedIn();
+        const before = requests;
+        const run = commandsUnderTest();
+        await run.connectApp();
+        await run.disconnectApp();
+        await run.signIn();
+        await run.signOut();
+        expect(
+          (window.showErrorMessage as jest.Mock).mock.calls.map((c) => c[0]),
+        ).toEqual([0, 1, 2, 3].map(() => expect.stringContaining(said)));
+        expect(requests).toBe(before);
+        expect(browser.visited).toEqual([]);
+        expect((await saved()).tokens).toBeDefined();
+      },
+    );
+
+    it("names DIPPR_MCP_URL when the URL came from there", async () => {
+      settings({});
+      process.env.DIPPR_MCP_URL = "not a url";
+      try {
+        await commandsUnderTest().connectApp();
+      } finally {
+        delete process.env.DIPPR_MCP_URL;
+      }
+      expect(window.showErrorMessage).toHaveBeenCalledWith(
+        expect.stringContaining("DIPPR_MCP_URL is not a URL"),
+      );
+    });
+
+    it("the setting wins over DIPPR_MCP_URL", async () => {
+      settings({ dipprMcpUrl: mcpUrl });
+      process.env.DIPPR_MCP_URL = "not a url";
+      try {
+        await signedIn();
+        await commandsUnderTest().disconnectApp();
+      } finally {
+        delete process.env.DIPPR_MCP_URL;
+      }
+      expect(window.showErrorMessage).not.toHaveBeenCalled();
+      expect(seen.calls.map((c) => c.name)).toContain("disconnect_connector");
+    });
   });
 
   it("a browser that never comes back times out and keeps no tokens", async () => {
@@ -709,7 +944,7 @@ describe("Dippr sign-in", () => {
   it("refuses to open a sign-in page that is not https", async () => {
     // The authorization server named by Dippr's metadata decides the page; plain http off this
     // machine is refused before the browser opens.
-    const open = jest.fn(async () => undefined);
+    const open = jest.fn(async () => true);
     const realFetch = global.fetch;
     global.fetch = (async (input: string | URL, init?: RequestInit) => {
       const res = await realFetch(input, init);

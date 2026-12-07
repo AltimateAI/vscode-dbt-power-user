@@ -16,7 +16,12 @@ import {
   window,
   workspace,
 } from "vscode";
-import { DipprSessions, DipprSignInNeeded, secureUrl } from "./dipprSignIn";
+import {
+  DipprSessions,
+  DipprSignInNeeded,
+  OpenBrowser,
+  secureUrl,
+} from "./dipprSignIn";
 
 /** apiKey is only read to explain that a key cannot act for the person. */
 export type DipprConfig = { mcpUrl: string; apiKey?: string };
@@ -84,7 +89,7 @@ export function watchDipprConfigured(): Disposable {
     commands.executeCommand(
       "setContext",
       DIPPR_CONFIGURED_CONTEXT,
-      dipprConfig() !== undefined,
+      dipprUrl() !== undefined,
     );
   update();
   return workspace.onDidChangeConfiguration((e) => {
@@ -94,16 +99,52 @@ export function watchDipprConfigured(): Disposable {
   });
 }
 
-/** dbt.dipprMcpUrl (else DIPPR_MCP_URL), and dbt.dipprApiKey (else DIPPR_API_KEY) when set. */
+/** A Dippr URL setting that cannot be used; its message names the setting. */
+export class DipprConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "DipprConfigError";
+  }
+}
+
+/** The Dippr MCP URL as set, and where it was set: dbt.dipprMcpUrl, else DIPPR_MCP_URL. */
+function dipprUrl(): { raw: string; from: string } | undefined {
+  const setting = text(
+    workspace.getConfiguration("dbt").get<string>("dipprMcpUrl"),
+  );
+  if (setting) {
+    return { raw: setting, from: "dbt.dipprMcpUrl" };
+  }
+  const fromEnv = text(process.env.DIPPR_MCP_URL);
+  return fromEnv ? { raw: fromEnv, from: "DIPPR_MCP_URL" } : undefined;
+}
+
+/**
+ * dbt.dipprMcpUrl (else DIPPR_MCP_URL), checked once here, and dbt.dipprApiKey (else
+ * DIPPR_API_KEY) when set. Undefined when no URL is set; a DipprConfigError when it is unusable.
+ */
 export function dipprConfig(): DipprConfig | undefined {
-  const settings = workspace.getConfiguration("dbt");
-  const mcpUrl =
-    text(settings.get<string>("dipprMcpUrl")) ??
-    text(process.env.DIPPR_MCP_URL);
+  const set = dipprUrl();
+  if (!set) {
+    return undefined;
+  }
+  let url: URL;
+  try {
+    url = new URL(set.raw);
+  } catch {
+    throw new DipprConfigError(
+      `${set.from} is not a URL: "${set.raw}". Set it to your Dippr workspace's MCP address, such as https://<workspace>.mcp.<domain>/.`,
+    );
+  }
+  if (!secureUrl(url) || url.username || url.password) {
+    throw new DipprConfigError(
+      `${set.from} must be an https URL without a user name or password (plain http only to this machine): ${url.origin}`,
+    );
+  }
   const apiKey =
-    text(settings.get<string>("dipprApiKey")) ??
+    text(workspace.getConfiguration("dbt").get<string>("dipprApiKey")) ??
     text(process.env.DIPPR_API_KEY);
-  return mcpUrl ? { mcpUrl, apiKey } : undefined;
+  return { mcpUrl: url.toString(), apiKey };
 }
 
 const safeUrl = secureUrl;
@@ -263,21 +304,36 @@ export class DipprAppsCommands {
       mcpUrl: string,
       authProvider: OAuthClientProvider,
     ) => Promise<DipprAppsClient> = DipprAppsClient.open,
-    private readonly openBrowser: (url: string) => Promise<unknown> = (url) =>
+    private readonly openBrowser: OpenBrowser = async (url) =>
       // A string, not a Uri: a Uri writes the query back re-encoded.
-      Promise.resolve(env.openExternal(url as unknown as Uri)),
+      env.openExternal(url as unknown as Uri),
   ) {}
+
+  /** The checked Dippr settings, after telling the person what is missing or wrong. */
+  private config(): DipprConfig | undefined {
+    let cfg: DipprConfig | undefined;
+    try {
+      cfg = dipprConfig();
+    } catch (e) {
+      window.showErrorMessage(e instanceof Error ? e.message : String(e));
+      return undefined;
+    }
+    if (!cfg) {
+      window.showWarningMessage(DIPPR_NOT_CONFIGURED);
+    }
+    return cfg;
+  }
 
   private sessions() {
     return new DipprSessions(this.secrets());
   }
 
-  async signIn(): Promise<boolean> {
-    const cfg = dipprConfig();
+  /** Signs in to cfg's Dippr: the one a running command already uses, else the configured one. */
+  async signIn(cfg = this.config()): Promise<boolean> {
     if (!cfg) {
-      window.showWarningMessage(DIPPR_NOT_CONFIGURED);
       return false;
     }
+    const mcpUrl = cfg.mcpUrl;
     try {
       await window.withProgress(
         {
@@ -286,7 +342,7 @@ export class DipprAppsCommands {
           cancellable: true,
         },
         (_progress, cancel) =>
-          this.sessions().signIn(cfg.mcpUrl, this.openBrowser, { cancel }),
+          this.sessions().signIn(mcpUrl, this.openBrowser, { cancel }),
       );
     } catch (e) {
       window.showErrorMessage(e instanceof Error ? e.message : String(e));
@@ -297,9 +353,8 @@ export class DipprAppsCommands {
   }
 
   async signOut(): Promise<void> {
-    const cfg = dipprConfig();
+    const cfg = this.config();
     if (!cfg) {
-      window.showWarningMessage(DIPPR_NOT_CONFIGURED);
       return;
     }
     await this.sessions().signOut(cfg.mcpUrl);
@@ -307,17 +362,19 @@ export class DipprAppsCommands {
   }
 
   /** Asks the person to sign in; true once they have. */
-  private async offerSignIn(message: string): Promise<boolean> {
+  private async offerSignIn(
+    message: string,
+    cfg: DipprConfig,
+  ): Promise<boolean> {
     const choice = await window.showWarningMessage(message, DIPPR_SIGN_IN);
-    return choice === DIPPR_SIGN_IN && this.signIn();
+    return choice === DIPPR_SIGN_IN && this.signIn(cfg);
   }
 
   private async withClient(
     fn: (c: DipprAppsClient) => Promise<void>,
   ): Promise<void> {
-    const cfg = dipprConfig();
+    const cfg = this.config();
     if (!cfg) {
-      window.showWarningMessage(DIPPR_NOT_CONFIGURED);
       return;
     }
     const sessions = this.sessions();
@@ -326,6 +383,7 @@ export class DipprAppsCommands {
       !(await sessions.signedIn(cfg.mcpUrl)) &&
       !(await this.offerSignIn(
         cfg.apiKey ? DIPPR_KEY_ONLY : DIPPR_SIGN_IN_NEEDED,
+        cfg,
       ))
     ) {
       return;
@@ -337,7 +395,9 @@ export class DipprAppsCommands {
     } catch (e) {
       if (e instanceof DipprSignInNeeded) {
         // The sign-in lapsed and could not be refreshed.
-        if (await this.offerSignIn(`${DIPPR_SIGN_IN_NEEDED} Sign in again.`)) {
+        if (
+          await this.offerSignIn(`${DIPPR_SIGN_IN_NEEDED} Sign in again.`, cfg)
+        ) {
           window.showInformationMessage(
             `${DIPPR_SIGNED_IN} Run the command again.`,
           );

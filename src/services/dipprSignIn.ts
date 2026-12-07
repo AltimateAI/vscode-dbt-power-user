@@ -32,6 +32,12 @@ export class DipprSignInNeeded extends Error {
   }
 }
 
+/** Opens a URL in the person's browser; false when it could not. */
+export type OpenBrowser = (url: string) => Promise<boolean>;
+
+export const BROWSER_NOT_OPENED =
+  "VS Code could not open your browser for the Dippr sign-in, so nothing was signed in. Try again.";
+
 type Saved = { client?: OAuthClientInformationMixed; tokens?: OAuthTokens };
 
 const isLoopback = (u: URL) =>
@@ -44,15 +50,21 @@ export const secureUrl = (u: URL) =>
 type Interactive = {
   redirectUrl: string;
   state: string;
-  open: (url: string) => Promise<unknown>;
+  open: OpenBrowser;
+  /** Set once the sign-in was cancelled or timed out: nothing is saved or opened after. */
+  stopped: () => boolean;
 };
 
 class DipprOAuthProvider implements OAuthClientProvider {
   private verifier?: string;
+  /** The tokens this provider last read, so a failed refresh clears only those. */
+  private read?: OAuthTokens;
 
   constructor(
     private readonly sessions: DipprSessions,
     private readonly mcpUrl: string,
+    /** The sign-out count when this provider was made; a later sign-out voids its writes. */
+    private readonly generation: number,
     private readonly interactive?: Interactive,
   ) {}
 
@@ -75,20 +87,29 @@ class DipprOAuthProvider implements OAuthClientProvider {
     return this.interactive?.state ?? randomBytes(16).toString("base64url");
   }
 
+  private get stopped() {
+    return this.interactive?.stopped() ?? false;
+  }
+
   async clientInformation() {
     return (await this.sessions.load(this.mcpUrl)).client;
   }
 
   async saveClientInformation(client: OAuthClientInformationMixed) {
-    await this.sessions.update(this.mcpUrl, { client });
+    if (!this.stopped) {
+      await this.sessions.update(this.mcpUrl, { client }, this.generation);
+    }
   }
 
   async tokens() {
-    return (await this.sessions.load(this.mcpUrl)).tokens;
+    this.read = (await this.sessions.load(this.mcpUrl)).tokens;
+    return this.read;
   }
 
   async saveTokens(tokens: OAuthTokens) {
-    await this.sessions.update(this.mcpUrl, { tokens });
+    if (!this.stopped) {
+      await this.sessions.update(this.mcpUrl, { tokens }, this.generation);
+    }
   }
 
   /** Outside an explicit sign-in, a lapsed session asks the person instead of opening a browser. */
@@ -96,13 +117,18 @@ class DipprOAuthProvider implements OAuthClientProvider {
     if (!this.interactive) {
       throw new DipprSignInNeeded();
     }
+    if (this.stopped) {
+      return;
+    }
     if (!secureUrl(url)) {
       throw new Error(
         `Dippr's sign-in page must be https, so it was not opened: ${url.origin}`,
       );
     }
-    // A string, not a Uri: a Uri writes the query back re-encoded (see altimateConnectService).
-    await this.interactive.open(url.toString());
+    // A string, not a Uri: a Uri writes the query back re-encoded.
+    if (!(await this.interactive.open(url.toString()))) {
+      throw new Error(BROWSER_NOT_OPENED);
+    }
   }
 
   saveCodeVerifier(verifier: string) {
@@ -119,16 +145,23 @@ class DipprOAuthProvider implements OAuthClientProvider {
   async invalidateCredentials(
     scope: "all" | "client" | "tokens" | "verifier" | "discovery",
   ) {
-    if (scope === "all" || scope === "client") {
-      await this.sessions.update(this.mcpUrl, {
-        client: undefined,
-        tokens: undefined,
-      });
-    } else if (scope === "tokens") {
-      await this.sessions.update(this.mcpUrl, { tokens: undefined });
-    } else if (scope === "verifier") {
+    if (scope === "verifier") {
       this.verifier = undefined;
+      return;
     }
+    if (scope === "discovery") {
+      return;
+    }
+    // Clear only what this provider read: another command may have saved newer tokens since.
+    const read = this.read;
+    await this.sessions.clearIf(this.mcpUrl, (saved) => {
+      if (saved.tokens?.access_token !== read?.access_token) {
+        return undefined;
+      }
+      return scope === "tokens"
+        ? { client: saved.client }
+        : { client: undefined, tokens: undefined };
+    });
   }
 }
 
@@ -137,12 +170,12 @@ type Callback = { redirectUrl: string; code: Promise<string>; close(): void };
 /** One loopback listener for one browser round trip; resolves with the authorization code. */
 async function listenForCallback(
   state: string,
-  timeoutMs: number,
-  cancel?: CancellationToken,
+  stop: Promise<never>,
 ): Promise<Callback> {
   let settle!: { ok: (code: string) => void; fail: (e: Error) => void };
   const code = new Promise<string>((ok, fail) => (settle = { ok, fail }));
   code.catch(() => undefined);
+  stop.catch((e: Error) => settle.fail(e));
   const server = http.createServer((req, res) => {
     const u = new URL(req.url ?? "/", `http://${LOOPBACK}`);
     if (u.pathname !== CALLBACK_PATH) {
@@ -153,13 +186,10 @@ async function listenForCallback(
       res
         .writeHead(status, { "Content-Type": "text/plain; charset=utf-8" })
         .end(message);
+    // Any local process can reach this port: an answer for another sign-in is turned away and
+    // this one keeps waiting for Dippr's.
     if (u.searchParams.get("state") !== state) {
-      reply(400, "This sign-in link does not belong to this sign-in.");
-      settle.fail(
-        new Error(
-          "Dippr's sign-in answer did not match this sign-in, so it was ignored. Try again.",
-        ),
-      );
+      reply(400, "This answer does not belong to this Dippr sign-in.");
       return;
     }
     const error = u.searchParams.get("error");
@@ -182,23 +212,52 @@ async function listenForCallback(
     server.once("error", fail);
     server.listen(0, LOOPBACK, () => ok());
   });
-  const timer = setTimeout(
-    () => settle.fail(new Error("Signing in to Dippr timed out.")),
-    timeoutMs,
-  );
-  const cancelled = cancel?.onCancellationRequested(() =>
-    settle.fail(new Error("Signing in to Dippr was cancelled.")),
-  );
   return {
     redirectUrl: `http://${LOOPBACK}:${(server.address() as AddressInfo).port}${CALLBACK_PATH}`,
     code,
     close() {
-      clearTimeout(timer);
-      cancelled?.dispose();
       server.close();
     },
   };
 }
+
+/** A cancel or timeout as one rejected promise and an abort signal for the network calls. */
+function stopper(timeoutMs: number, cancel?: CancellationToken) {
+  const abort = new AbortController();
+  let fail!: (e: Error) => void;
+  const stop = new Promise<never>((_ok, no) => (fail = no));
+  stop.catch(() => undefined);
+  const end = (message: string) => {
+    if (!abort.signal.aborted) {
+      abort.abort(new Error(message));
+      fail(new Error(message));
+    }
+  };
+  const timer = setTimeout(
+    () => end("Signing in to Dippr timed out."),
+    timeoutMs,
+  );
+  const cancelled = cancel?.onCancellationRequested(() =>
+    end("Signing in to Dippr was cancelled."),
+  );
+  if (cancel?.isCancellationRequested) {
+    end("Signing in to Dippr was cancelled.");
+  }
+  return {
+    stop,
+    signal: abort.signal,
+    stopped: () => abort.signal.aborted,
+    dispose() {
+      clearTimeout(timer);
+      cancelled?.dispose();
+    },
+  };
+}
+
+type KeyState = { chain: Promise<unknown>; generation: number };
+// Per SecretStorage and key, shared by every DipprSessions over it: writes run one at a time, and
+// a sign-out bumps the generation so a write started before it is dropped.
+const keyStates = new WeakMap<SecretStorage, Map<string, KeyState>>();
 
 /** A person's Dippr sign-ins, one per Dippr origin, kept in VS Code's SecretStorage. */
 export class DipprSessions {
@@ -206,6 +265,35 @@ export class DipprSessions {
 
   private key(mcpUrl: string) {
     return `dippr.oauth:${new URL(mcpUrl).origin}`;
+  }
+
+  private keyState(key: string): KeyState {
+    let byKey = keyStates.get(this.secrets);
+    if (!byKey) {
+      byKey = new Map();
+      keyStates.set(this.secrets, byKey);
+    }
+    let state = byKey.get(key);
+    if (!state) {
+      state = { chain: Promise.resolve(), generation: 0 };
+      byKey.set(key, state);
+    }
+    return state;
+  }
+
+  private locked<T>(mcpUrl: string, fn: (state: KeyState) => Promise<T>) {
+    const state = this.keyState(this.key(mcpUrl));
+    const run = state.chain.then(
+      () => fn(state),
+      () => fn(state),
+    );
+    state.chain = run.catch(() => undefined);
+    return run;
+  }
+
+  /** The sign-out count for this Dippr; writes made under an older one are dropped. */
+  generation(mcpUrl: string): number {
+    return this.keyState(this.key(mcpUrl)).generation;
   }
 
   async load(mcpUrl: string): Promise<Saved> {
@@ -221,56 +309,92 @@ export class DipprSessions {
     }
   }
 
-  async update(mcpUrl: string, patch: Partial<Saved>): Promise<void> {
-    const next = { ...(await this.load(mcpUrl)), ...patch };
-    await this.secrets.store(this.key(mcpUrl), JSON.stringify(next));
+  /** Merges patch into the saved sign-in, unless the person signed out after `generation`. */
+  update(
+    mcpUrl: string,
+    patch: Partial<Saved>,
+    generation = this.generation(mcpUrl),
+  ): Promise<void> {
+    return this.locked(mcpUrl, async (state) => {
+      if (state.generation !== generation) {
+        return;
+      }
+      const next = { ...(await this.load(mcpUrl)), ...patch };
+      await this.secrets.store(this.key(mcpUrl), JSON.stringify(next));
+    });
+  }
+
+  /** Replaces the saved sign-in with what `decide` returns for it; undefined keeps it. */
+  clearIf(
+    mcpUrl: string,
+    decide: (saved: Saved) => Saved | undefined,
+  ): Promise<void> {
+    return this.locked(mcpUrl, async () => {
+      const next = decide(await this.load(mcpUrl));
+      if (next) {
+        await this.secrets.store(this.key(mcpUrl), JSON.stringify(next));
+      }
+    });
   }
 
   async signedIn(mcpUrl: string): Promise<boolean> {
     return !!(await this.load(mcpUrl)).tokens?.access_token;
   }
 
-  async signOut(mcpUrl: string): Promise<void> {
-    await this.secrets.delete(this.key(mcpUrl));
+  signOut(mcpUrl: string): Promise<void> {
+    return this.locked(mcpUrl, async (state) => {
+      state.generation += 1;
+      await this.secrets.delete(this.key(mcpUrl));
+    });
   }
 
   /** For MCP calls: sends the person's token and refreshes it; never opens a browser. */
   provider(mcpUrl: string): OAuthClientProvider {
-    return new DipprOAuthProvider(this, mcpUrl);
+    return new DipprOAuthProvider(this, mcpUrl, this.generation(mcpUrl));
   }
 
   /** Signs the person in through their browser and keeps the tokens. */
   async signIn(
     mcpUrl: string,
-    open: (url: string) => Promise<unknown>,
+    open: OpenBrowser,
     options: { timeoutMs?: number; cancel?: CancellationToken } = {},
   ): Promise<void> {
-    const state = randomBytes(16).toString("base64url");
-    const callback = await listenForCallback(
-      state,
+    const generation = this.generation(mcpUrl);
+    const run = stopper(
       options.timeoutMs ?? SIGN_IN_TIMEOUT_MS,
       options.cancel,
     );
+    const state = randomBytes(16).toString("base64url");
+    let callback: Callback | undefined;
+    // Discovery, registration and the token exchange stop with the sign-in, not after it.
+    const fetchFn = (url: string | URL, init?: RequestInit) =>
+      fetch(url, { ...init, signal: run.signal });
+    const until = <T>(p: Promise<T>) => Promise.race([p, run.stop]);
     try {
-      const provider = new DipprOAuthProvider(this, mcpUrl, {
+      callback = await until(listenForCallback(state, run.stop));
+      const provider = new DipprOAuthProvider(this, mcpUrl, generation, {
         redirectUrl: callback.redirectUrl,
         state,
         open,
+        stopped: run.stopped,
       });
       // A still-valid refresh token signs in without the browser.
-      if ((await auth(provider, { serverUrl: mcpUrl })) === "AUTHORIZED") {
+      if (
+        (await until(auth(provider, { serverUrl: mcpUrl, fetchFn }))) ===
+        "AUTHORIZED"
+      ) {
         return;
       }
-      const code = await callback.code;
-      const done = await auth(provider, {
-        serverUrl: mcpUrl,
-        authorizationCode: code,
-      });
+      const code = await until(callback.code);
+      const done = await until(
+        auth(provider, { serverUrl: mcpUrl, authorizationCode: code, fetchFn }),
+      );
       if (done !== "AUTHORIZED") {
         throw new Error("Dippr did not finish the sign-in. Try again.");
       }
     } finally {
-      callback.close();
+      run.dispose();
+      callback?.close();
     }
   }
 }
