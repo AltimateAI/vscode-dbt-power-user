@@ -61,7 +61,10 @@ import {
   buildTestFailurePrompt,
 } from "../services/chatPromptBuilders";
 import { DiagnosticsOutputChannel } from "../services/diagnosticsOutputChannel";
-import { DipprAppsCommands } from "../services/dipprAppsService";
+import {
+  DipprAppsCommands,
+  watchDipprConfigured,
+} from "../services/dipprAppsService";
 import { QueryManifestService } from "../services/queryManifestService";
 import {
   CommandFailedEvent,
@@ -130,6 +133,7 @@ export class VSCodeCommands implements Disposable {
     this.disposables.push(
       this.cteProfilerService,
       this.cteProfilerDecorationProvider,
+      watchDipprConfigured(),
       commands.registerCommand("dbtPowerUser.connectDipprApp", () =>
         dipprApps.connectApp(),
       ),

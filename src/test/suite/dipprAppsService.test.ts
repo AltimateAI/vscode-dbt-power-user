@@ -16,9 +16,10 @@ import {
 import { createHash } from "crypto";
 import http from "http";
 import type { AddressInfo } from "net";
-import { env, SecretStorage, Uri, window, workspace } from "vscode";
+import { commands, env, SecretStorage, Uri, window, workspace } from "vscode";
 import {
   DIPPR_API_KEY_HINT,
+  DIPPR_CONFIGURED_CONTEXT,
   DIPPR_CONNECTORS_OFF,
   DIPPR_KEY_ONLY,
   DIPPR_NOT_CONFIGURED,
@@ -27,6 +28,7 @@ import {
   DIPPR_SIGNED_IN,
   DipprAppsClient,
   DipprAppsCommands,
+  watchDipprConfigured,
 } from "../../services/dipprAppsService";
 import { DipprSessions } from "../../services/dipprSignIn";
 
@@ -798,5 +800,72 @@ describe("Dippr sign-in", () => {
     await signedIn();
     await commandsUnderTest().signOut();
     expect(secrets.data.size).toBe(0);
+  });
+});
+
+describe("Dippr commands in the palette", () => {
+  beforeEach(() => {
+    delete process.env.DIPPR_MCP_URL;
+    (commands.executeCommand as jest.Mock).mockClear();
+    (workspace.onDidChangeConfiguration as jest.Mock).mockClear();
+  });
+
+  const shown = () =>
+    (commands.executeCommand as jest.Mock).mock.calls
+      .filter((c) => c[0] === "setContext" && c[1] === DIPPR_CONFIGURED_CONTEXT)
+      .map((c) => c[2]);
+
+  it("are shown only once a Dippr URL is set, and follow the setting", () => {
+    settings({});
+    watchDipprConfigured();
+    expect(shown()).toEqual([false]);
+    const onChange = (workspace.onDidChangeConfiguration as jest.Mock).mock
+      .calls[0][0] as (e: { affectsConfiguration(k: string): boolean }) => void;
+    settings({ dipprMcpUrl: mcpUrl });
+    onChange({ affectsConfiguration: (k) => k === "dbt.queryLimit" });
+    expect(shown()).toEqual([false]);
+    onChange({ affectsConfiguration: (k) => k === "dbt.dipprMcpUrl" });
+    expect(shown()).toEqual([false, true]);
+  });
+
+  it("count DIPPR_MCP_URL as configured", () => {
+    settings({});
+    process.env.DIPPR_MCP_URL = mcpUrl;
+    watchDipprConfigured();
+    expect(shown()).toEqual([true]);
+    delete process.env.DIPPR_MCP_URL;
+  });
+});
+
+describe("Dippr commands in package.json", () => {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const pkg = require("../../../package.json") as {
+    contributes: {
+      commands: { command: string; category?: string }[];
+      menus: { commandPalette: { command: string; when?: string }[] };
+    };
+  };
+  const ids = [
+    "dbtPowerUser.connectDipprApp",
+    "dbtPowerUser.disconnectDipprApp",
+    "dbtPowerUser.signInToDippr",
+    "dbtPowerUser.signOutOfDippr",
+  ];
+
+  it("hide each command from the palette until Dippr is configured", () => {
+    for (const id of ids) {
+      expect(
+        pkg.contributes.menus.commandPalette.find((m) => m.command === id)
+          ?.when,
+      ).toBe(DIPPR_CONFIGURED_CONTEXT);
+    }
+  });
+
+  it("use the extension's palette category", () => {
+    for (const id of ids) {
+      expect(
+        pkg.contributes.commands.find((c) => c.command === id)?.category,
+      ).toBe("Power User for dbt");
+    }
   });
 });

@@ -90,13 +90,13 @@
             "type": "string",
             "scope": "application",
             "default": "",
-            "markdownDescription": "Your Dippr workspace's MCP server URL. Set by Connect to Dippr; used to connect your apps (Altimate: Connect an app)."
+            "markdownDescription": "Your Dippr workspace's MCP server URL. Set by Connect to Dippr; used to connect your apps (**Power User for dbt: Connect an app**)."
           },
           "dbt.dipprApiKey": {
             "type": "string",
             "scope": "application",
             "default": "",
-            "markdownDescription": "Your personal Dippr API key. Set by Connect to Dippr. Dippr does not let an API key connect or disconnect your apps: run **Altimate: Sign in to Dippr** for that."
+            "markdownDescription": "Your personal Dippr API key. Set by Connect to Dippr. Dippr does not let an API key connect or disconnect your apps: run **Power User for dbt: Sign in to Dippr** for that."
           },
           "dbt.altimateUrl": {
             "scope": "window",
@@ -481,22 +481,22 @@
       {
         "command": "dbtPowerUser.connectDipprApp",
         "title": "Connect an app",
-        "category": "Altimate"
+        "category": "Power User for dbt"
       },
       {
         "command": "dbtPowerUser.disconnectDipprApp",
         "title": "Disconnect an app",
-        "category": "Altimate"
+        "category": "Power User for dbt"
       },
       {
         "command": "dbtPowerUser.signInToDippr",
         "title": "Sign in to Dippr",
-        "category": "Altimate"
+        "category": "Power User for dbt"
       },
       {
         "command": "dbtPowerUser.signOutOfDippr",
         "title": "Sign out of Dippr",
-        "category": "Altimate"
+        "category": "Power User for dbt"
       },
       {
         "command": "dbtPowerUser.resolveConversation",
@@ -915,6 +915,24 @@
       }
     ],
     "menus": {
+      "commandPalette": [
+        {
+          "command": "dbtPowerUser.connectDipprApp",
+          "when": "dbtPowerUser.dipprConfigured"
+        },
+        {
+          "command": "dbtPowerUser.disconnectDipprApp",
+          "when": "dbtPowerUser.dipprConfigured"
+        },
+        {
+          "command": "dbtPowerUser.signInToDippr",
+          "when": "dbtPowerUser.dipprConfigured"
+        },
+        {
+          "command": "dbtPowerUser.signOutOfDippr",
+          "when": "dbtPowerUser.dipprConfigured"
+        }
+      ],
       "file/newFile": [
         {
           "command": "dbtPowerUser.createSqlFile"

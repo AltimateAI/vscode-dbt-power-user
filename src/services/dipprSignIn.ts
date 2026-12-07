@@ -1,4 +1,4 @@
-// Signing a person in to their Dippr workspace (AI-11861). Dippr connects, disconnects and withdraws
+// Signing a person in to their Dippr workspace. Dippr connects, disconnects and withdraws
 // apps only for a person signed in with Dippr OAuth; an `alt_` API key acts as its own service user
 // and is refused. Dippr's MCP server is a standard MCP OAuth resource (protected-resource metadata,
 // authorization server metadata, dynamic client registration, PKCE), so the MCP SDK's `auth()` runs

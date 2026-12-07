@@ -1,4 +1,4 @@
-// Connecting a person's apps (Linear, GitHub, Jira, ...) through their Dippr workspace (AI-11861).
+// Connecting a person's apps (Linear, GitHub, Jira, ...) through their Dippr workspace.
 // Dippr's MCP server owns the flow: `list_connectors`, `connect_connector` (a one-use sign-in link
 // opened in the person's browser) and `disconnect_connector`. The extension never sees a vendor
 // token; it relays the link and Dippr's refusals. Dippr does all of this only for a person signed in
@@ -7,6 +7,8 @@ import type { OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import {
+  commands,
+  Disposable,
   env,
   ProgressLocation,
   SecretStorage,
@@ -46,7 +48,7 @@ export class DipprRefusal extends Error {
     super(message);
     this.name = "DipprRefusal";
   }
-  /** Dippr API keys act as their own service user, not as the person (AI-11771). */
+  /** Dippr API keys act as their own service user, not as the person. */
   get byApiKey(): boolean {
     return /api key|service user/i.test(
       `${this.message} ${this.nextAction ?? ""}`,
@@ -59,7 +61,7 @@ export const DIPPR_NOT_CONFIGURED =
 export const DIPPR_CONNECTORS_OFF =
   "Connectors aren't enabled for this Dippr workspace. Ask your Dippr admin.";
 export const DIPPR_API_KEY_HINT =
-  "Dippr API keys act as their own service user, not as you. Sign in to Dippr as yourself (Altimate: Sign in to Dippr), then try again.";
+  "Dippr API keys act as their own service user, not as you. Sign in to Dippr as yourself (Power User for dbt: Sign in to Dippr), then try again.";
 export const DIPPR_NAME_THE_APP =
   "Connectors are off for this Dippr workspace, so Dippr can't list your apps, but you can still disconnect one or withdraw a request. Enter the app's id.";
 export const DIPPR_SIGN_IN = "Sign in to Dippr";
@@ -72,6 +74,25 @@ export const DIPPR_SIGNED_OUT = "Signed out of Dippr.";
 
 const text = (v: unknown): string | undefined =>
   typeof v === "string" && v.trim() !== "" ? v.trim() : undefined;
+
+/** The context key that shows the Dippr commands in the palette once a Dippr URL is set. */
+export const DIPPR_CONFIGURED_CONTEXT = "dbtPowerUser.dipprConfigured";
+
+/** Keeps DIPPR_CONFIGURED_CONTEXT in step with dbt.dipprMcpUrl. */
+export function watchDipprConfigured(): Disposable {
+  const update = () =>
+    commands.executeCommand(
+      "setContext",
+      DIPPR_CONFIGURED_CONTEXT,
+      dipprConfig() !== undefined,
+    );
+  update();
+  return workspace.onDidChangeConfiguration((e) => {
+    if (e.affectsConfiguration("dbt.dipprMcpUrl")) {
+      update();
+    }
+  });
+}
 
 /** dbt.dipprMcpUrl (else DIPPR_MCP_URL), and dbt.dipprApiKey (else DIPPR_API_KEY) when set. */
 export function dipprConfig(): DipprConfig | undefined {
