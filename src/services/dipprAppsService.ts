@@ -106,13 +106,23 @@ const text = (v: unknown): string | undefined =>
 /** The context key that shows the Dippr commands in the palette once a Dippr URL is set. */
 export const DIPPR_CONFIGURED_CONTEXT = "dbtPowerUser.dipprConfigured";
 
-/** Keeps DIPPR_CONFIGURED_CONTEXT in step with dbt.dipprMcpUrl. */
+/**
+ * Keeps DIPPR_CONFIGURED_CONTEXT in step with dbt.dipprMcpUrl. It runs while every command is
+ * registered, so reading the setting can never fail that: an unreadable setting hides the commands.
+ */
 export function watchDipprConfigured(): Disposable {
+  const configured = () => {
+    try {
+      return dipprUrl() !== undefined;
+    } catch {
+      return false;
+    }
+  };
   const update = () =>
     commands.executeCommand(
       "setContext",
       DIPPR_CONFIGURED_CONTEXT,
-      dipprUrl() !== undefined,
+      configured(),
     );
   update();
   return workspace.onDidChangeConfiguration((e) => {

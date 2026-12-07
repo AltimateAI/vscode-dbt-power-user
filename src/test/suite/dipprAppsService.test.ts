@@ -1365,6 +1365,12 @@ describe("Dippr commands in the palette", () => {
     expect(shown()).toEqual([false, true]);
   });
 
+  it("stay hidden, without throwing, when the settings cannot be read", () => {
+    (workspace.getConfiguration as jest.Mock).mockReturnValue(undefined);
+    expect(() => watchDipprConfigured()).not.toThrow();
+    expect(shown()).toEqual([false]);
+  });
+
   it("count DIPPR_MCP_URL as configured", () => {
     settings({});
     process.env.DIPPR_MCP_URL = mcpUrl;
