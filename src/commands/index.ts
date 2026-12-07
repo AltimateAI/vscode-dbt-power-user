@@ -87,6 +87,7 @@ import { BigQueryCostEstimate } from "./bigQueryCostEstimate";
 import { dbtSetupDiagnostics } from "./diagnosticsSetup";
 import { RunModel } from "./runModel";
 import { RunTest } from "./runTest";
+import { diagnosticsValue } from "./settingsRedaction";
 import { SqlToModel } from "./sqlToModel";
 import { ValidateSql } from "./validateSql";
 import { WalkthroughCommands } from "./walkthroughCommands";
@@ -824,12 +825,13 @@ export class VSCodeCommands implements Disposable {
               "* Please remove any sensitive information before sending it to us",
             ],
             settingKeys.map((key) => {
-              const value = workspace.getConfiguration("dbt").get(key);
+              const raw = workspace.getConfiguration("dbt").get(key);
+              const value = diagnosticsValue(key, raw);
               let overridenText = "";
-              if (!deepEqual(value, defaultValue[key])) {
-                if (deepEqual(value, workspaceValue[key])) {
+              if (!deepEqual(raw, defaultValue[key])) {
+                if (deepEqual(raw, workspaceValue[key])) {
                   overridenText = `${key} is overridden in workspace settings`;
-                } else if (deepEqual(value, globalValue[key])) {
+                } else if (deepEqual(raw, globalValue[key])) {
                   overridenText = `${key} is overridden in user settings`;
                 }
               }
@@ -862,7 +864,10 @@ export class VSCodeCommands implements Disposable {
                   "* Please remove any sensitive information before sending it to us",
                 ],
                 folderKeys.map(
-                  (key) => `${key}=${JSON.stringify(folderValue[key])}`,
+                  (key) =>
+                    `${key}=${JSON.stringify(
+                      diagnosticsValue(key, folderValue[key]),
+                    )}`,
                 ),
               );
               this.diagnosticsOutputChannel.logNewLine();
