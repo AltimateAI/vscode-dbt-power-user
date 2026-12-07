@@ -1,12 +1,23 @@
 // Connecting a person's apps (Linear, GitHub, Jira, ...) through their Dippr workspace (AI-11861).
 // Dippr's MCP server owns the flow: `list_connectors`, `connect_connector` (a one-use sign-in link
 // opened in the person's browser) and `disconnect_connector`. The extension never sees a vendor
-// token; it relays the link and Dippr's refusals.
+// token; it relays the link and Dippr's refusals. Dippr does all of this only for a person signed in
+// with Dippr OAuth (dipprSignIn.ts), never for an API key.
+import type { OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { env, Uri, window, workspace } from "vscode";
+import {
+  env,
+  ProgressLocation,
+  SecretStorage,
+  Uri,
+  window,
+  workspace,
+} from "vscode";
+import { DipprSessions, DipprSignInNeeded, secureUrl } from "./dipprSignIn";
 
-export type DipprConfig = { mcpUrl: string; apiKey: string };
+/** apiKey is only read to explain that a key cannot act for the person. */
+export type DipprConfig = { mcpUrl: string; apiKey?: string };
 
 export type DipprConnector = {
   id: string;
@@ -43,16 +54,23 @@ export class DipprRefusal extends Error {
 }
 
 export const DIPPR_NOT_CONFIGURED =
-  "Dippr is not configured. Connect to Dippr first (dbt.dipprMcpUrl and dbt.dipprApiKey).";
+  "Dippr is not configured. Connect to Dippr first (dbt.dipprMcpUrl).";
 export const DIPPR_CONNECTORS_OFF =
   "Connectors aren't enabled for this Dippr workspace. Ask your Dippr admin.";
 export const DIPPR_API_KEY_HINT =
-  "Dippr API keys act as their own service user, not as you, so they cannot connect your apps yet. Sign in to Dippr as yourself, or ask Altimate chat to connect the app.";
+  "Dippr API keys act as their own service user, not as you. Sign in to Dippr as yourself (Altimate: Sign in to Dippr), then try again.";
+export const DIPPR_SIGN_IN = "Sign in to Dippr";
+export const DIPPR_SIGN_IN_NEEDED =
+  "Connecting and disconnecting your apps needs you signed in to Dippr as yourself.";
+export const DIPPR_KEY_ONLY =
+  "Your Dippr API key acts as its own service user, not as you, so Dippr won't let it connect or disconnect your apps. Sign in to Dippr as yourself.";
+export const DIPPR_SIGNED_IN = "Signed in to Dippr.";
+export const DIPPR_SIGNED_OUT = "Signed out of Dippr.";
 
 const text = (v: unknown): string | undefined =>
   typeof v === "string" && v.trim() !== "" ? v.trim() : undefined;
 
-/** dbt.dipprMcpUrl and dbt.dipprApiKey, else DIPPR_MCP_URL and DIPPR_API_KEY. */
+/** dbt.dipprMcpUrl (else DIPPR_MCP_URL), and dbt.dipprApiKey (else DIPPR_API_KEY) when set. */
 export function dipprConfig(): DipprConfig | undefined {
   const settings = workspace.getConfiguration("dbt");
   const mcpUrl =
@@ -61,25 +79,25 @@ export function dipprConfig(): DipprConfig | undefined {
   const apiKey =
     text(settings.get<string>("dipprApiKey")) ??
     text(process.env.DIPPR_API_KEY);
-  return mcpUrl && apiKey ? { mcpUrl, apiKey } : undefined;
+  return mcpUrl ? { mcpUrl, apiKey } : undefined;
 }
 
-const isLocal = (u: URL) => ["localhost", "127.0.0.1"].includes(u.hostname);
-const safeUrl = (u: URL) =>
-  u.protocol === "https:" || (u.protocol === "http:" && isLocal(u));
+const safeUrl = secureUrl;
 
 /** One MCP session with Dippr for one command. */
 export class DipprAppsClient {
   private constructor(private readonly client: Client) {}
 
-  static async open(cfg: DipprConfig): Promise<DipprAppsClient> {
-    const url = new URL(cfg.mcpUrl);
+  /** authProvider sends the person's Dippr token and refreshes it. */
+  static async open(
+    mcpUrl: string,
+    authProvider: OAuthClientProvider,
+  ): Promise<DipprAppsClient> {
+    const url = new URL(mcpUrl);
     if (!safeUrl(url)) {
       throw new Error(`The Dippr MCP URL must be https: ${url.origin}`);
     }
-    const transport = new StreamableHTTPClientTransport(url, {
-      requestInit: { headers: { Authorization: `Bearer ${cfg.apiKey}` } },
-    });
+    const transport = new StreamableHTTPClientTransport(url, { authProvider });
     const client = new Client({ name: "power-user-for-dbt", version: "1" });
     await client.connect(transport);
     return new DipprAppsClient(client);
@@ -167,13 +185,62 @@ export class DipprAppsClient {
   }
 }
 
-/** The two palette commands: "Connect an app" and "Disconnect an app". */
+/** The palette commands: "Connect an app", "Disconnect an app", "Sign in to/out of Dippr". */
 export class DipprAppsCommands {
   constructor(
+    private readonly secrets: () => SecretStorage,
     private readonly openClient: (
-      cfg: DipprConfig,
+      mcpUrl: string,
+      authProvider: OAuthClientProvider,
     ) => Promise<DipprAppsClient> = DipprAppsClient.open,
+    private readonly openBrowser: (url: string) => Promise<unknown> = (url) =>
+      // A string, not a Uri: a Uri writes the query back re-encoded.
+      Promise.resolve(env.openExternal(url as unknown as Uri)),
   ) {}
+
+  private sessions() {
+    return new DipprSessions(this.secrets());
+  }
+
+  async signIn(): Promise<boolean> {
+    const cfg = dipprConfig();
+    if (!cfg) {
+      window.showWarningMessage(DIPPR_NOT_CONFIGURED);
+      return false;
+    }
+    try {
+      await window.withProgress(
+        {
+          location: ProgressLocation.Notification,
+          title: "Signing in to Dippr in your browser…",
+          cancellable: true,
+        },
+        (_progress, cancel) =>
+          this.sessions().signIn(cfg.mcpUrl, this.openBrowser, { cancel }),
+      );
+    } catch (e) {
+      window.showErrorMessage(e instanceof Error ? e.message : String(e));
+      return false;
+    }
+    window.showInformationMessage(DIPPR_SIGNED_IN);
+    return true;
+  }
+
+  async signOut(): Promise<void> {
+    const cfg = dipprConfig();
+    if (!cfg) {
+      window.showWarningMessage(DIPPR_NOT_CONFIGURED);
+      return;
+    }
+    await this.sessions().signOut(cfg.mcpUrl);
+    window.showInformationMessage(DIPPR_SIGNED_OUT);
+  }
+
+  /** Asks the person to sign in; true once they have. */
+  private async offerSignIn(message: string): Promise<boolean> {
+    const choice = await window.showWarningMessage(message, DIPPR_SIGN_IN);
+    return choice === DIPPR_SIGN_IN && this.signIn();
+  }
 
   private async withClient(
     fn: (c: DipprAppsClient) => Promise<void>,
@@ -183,11 +250,30 @@ export class DipprAppsCommands {
       window.showWarningMessage(DIPPR_NOT_CONFIGURED);
       return;
     }
+    const sessions = this.sessions();
+    // Dippr refuses an API key for these steps, so a key alone never reaches Dippr.
+    if (
+      !(await sessions.signedIn(cfg.mcpUrl)) &&
+      !(await this.offerSignIn(
+        cfg.apiKey ? DIPPR_KEY_ONLY : DIPPR_SIGN_IN_NEEDED,
+      ))
+    ) {
+      return;
+    }
     let client: DipprAppsClient | undefined;
     try {
-      client = await this.openClient(cfg);
+      client = await this.openClient(cfg.mcpUrl, sessions.provider(cfg.mcpUrl));
       await fn(client);
     } catch (e) {
+      if (e instanceof DipprSignInNeeded) {
+        // The sign-in lapsed and could not be refreshed.
+        if (await this.offerSignIn(`${DIPPR_SIGN_IN_NEEDED} Sign in again.`)) {
+          window.showInformationMessage(
+            `${DIPPR_SIGNED_IN} Run the command again.`,
+          );
+        }
+        return;
+      }
       const message = e instanceof Error ? e.message : String(e);
       const refusal = e instanceof DipprRefusal ? e : undefined;
       const next = refusal?.byApiKey ? DIPPR_API_KEY_HINT : refusal?.nextAction;

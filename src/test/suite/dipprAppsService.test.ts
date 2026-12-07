@@ -13,26 +13,56 @@ import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
+import { createHash } from "crypto";
 import http from "http";
 import type { AddressInfo } from "net";
-import { env, Uri, window, workspace } from "vscode";
+import { env, SecretStorage, Uri, window, workspace } from "vscode";
 import {
   DIPPR_API_KEY_HINT,
   DIPPR_CONNECTORS_OFF,
+  DIPPR_KEY_ONLY,
   DIPPR_NOT_CONFIGURED,
+  DIPPR_SIGN_IN,
+  DIPPR_SIGN_IN_NEEDED,
+  DIPPR_SIGNED_IN,
   DipprAppsClient,
   DipprAppsCommands,
 } from "../../services/dipprAppsService";
+import { DipprSessions } from "../../services/dipprSignIn";
 
-const KEY = "fixture-dippr-key-xxxx";
+const KEY = "alt_fixture-dippr-key-xxxx";
 const seen: { auth?: string; calls: { name: string; args: unknown }[] } = {
   calls: [],
 };
 let server: http.Server;
+let origin = "";
 let mcpUrl = "";
 let refuseConnect = false;
 // Dippr's app_connectors flag off: its connector tools are hidden from tools/list.
 let connectorsOff = false;
+
+// The fake Dippr authorization server: one client, PKCE, and refresh tokens.
+const as = {
+  live: new Set<string>(),
+  refresh: new Map<string, number>(),
+  codes: new Map<string, { challenge: string; redirect: string }>(),
+  minted: 0,
+  refuseRefresh: false,
+  tokenRequests: [] as Record<string, string>[],
+};
+const mint = () => {
+  as.minted += 1;
+  const access = `at-${as.minted}`;
+  const refresh = `rt-${as.minted}`;
+  as.live.add(access);
+  as.refresh.set(refresh, as.minted);
+  return {
+    access_token: access,
+    token_type: "Bearer",
+    expires_in: 3600,
+    refresh_token: refresh,
+  };
+};
 
 const answer = (v: unknown, isError = false) => ({
   isError,
@@ -40,7 +70,7 @@ const answer = (v: unknown, isError = false) => ({
 });
 
 // A fake Dippr MCP server with the connector tools' answer shapes.
-function fakeDippr(): Server {
+function fakeDippr(byKey: boolean): Server {
   const s = new Server(
     { name: "fake-dippr", version: "0" },
     { capabilities: { tools: {} } },
@@ -78,14 +108,15 @@ function fakeDippr(): Server {
       });
     }
     if (req.params.name === "connect_connector") {
-      if (refuseConnect) {
+      // personCaller: Dippr refuses an API key.
+      if (refuseConnect || byKey) {
         return answer(
           {
             error: {
-              code: "permission_denied",
+              code: "failed_precondition",
               message:
-                "connecting an app needs you signed in as yourself, not an API key",
-              next_action: "unset DIPPR_API_KEY",
+                "Connecting an app or asking for or withdrawing access needs you signed in as yourself, not an API key.",
+              next_action: "sign in to Dippr as yourself",
             },
           },
           true,
@@ -102,17 +133,107 @@ function fakeDippr(): Server {
   return s;
 }
 
+const json = (res: http.ServerResponse, status: number, body: unknown) =>
+  res
+    .writeHead(status, { "Content-Type": "application/json" })
+    .end(JSON.stringify(body));
+
+const readBody = (req: http.IncomingMessage) =>
+  new Promise<string>((ok) => {
+    let b = "";
+    req.on("data", (c) => (b += c));
+    req.on("end", () => ok(b));
+  });
+
+async function authServer(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  path: string,
+): Promise<boolean> {
+  if (path.startsWith("/.well-known/oauth-protected-resource")) {
+    json(res, 200, {
+      resource: origin,
+      authorization_servers: [origin],
+      scopes_supported: ["mcp", "offline_access"],
+    });
+    return true;
+  }
+  if (path === "/.well-known/oauth-authorization-server") {
+    json(res, 200, {
+      issuer: origin,
+      authorization_endpoint: `${origin}/authorize`,
+      token_endpoint: `${origin}/token`,
+      registration_endpoint: `${origin}/register`,
+      response_types_supported: ["code"],
+      grant_types_supported: ["authorization_code", "refresh_token"],
+      code_challenge_methods_supported: ["S256"],
+      token_endpoint_auth_methods_supported: ["none"],
+    });
+    return true;
+  }
+  if (path === "/register") {
+    const meta = JSON.parse(await readBody(req));
+    json(res, 201, { ...meta, client_id: "cid-1" });
+    return true;
+  }
+  if (path === "/token") {
+    const form = Object.fromEntries(new URLSearchParams(await readBody(req)));
+    as.tokenRequests.push(form);
+    if (form.grant_type === "refresh_token") {
+      if (as.refuseRefresh || !as.refresh.has(form.refresh_token)) {
+        json(res, 400, { error: "invalid_grant" });
+        return true;
+      }
+      as.refresh.delete(form.refresh_token);
+      json(res, 200, mint());
+      return true;
+    }
+    const issued = as.codes.get(form.code);
+    const challenge = createHash("sha256")
+      .update(form.code_verifier ?? "")
+      .digest("base64url");
+    if (
+      form.grant_type !== "authorization_code" ||
+      !issued ||
+      issued.challenge !== challenge ||
+      issued.redirect !== form.redirect_uri
+    ) {
+      json(res, 400, { error: "invalid_grant" });
+      return true;
+    }
+    as.codes.delete(form.code);
+    json(res, 200, mint());
+    return true;
+  }
+  return false;
+}
+
 beforeAll(async () => {
   server = http.createServer(async (req, res) => {
+    const path = new URL(req.url ?? "/", "http://x").pathname;
+    if (await authServer(req, res, path)) {
+      return;
+    }
     seen.auth = req.headers.authorization;
+    const bearer = (seen.auth ?? "").replace(/^Bearer /, "");
+    const byKey = bearer === KEY;
+    if (!byKey && !as.live.has(bearer)) {
+      res
+        .writeHead(401, {
+          "WWW-Authenticate": `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"`,
+        })
+        .end();
+      return;
+    }
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
     });
-    await fakeDippr().connect(transport);
+    await fakeDippr(byKey).connect(transport);
     await transport.handleRequest(req, res);
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
-  mcpUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`;
+  origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  mcpUrl = `${origin}/mcp`;
 });
 afterAll(() => {
   server.close();
@@ -125,29 +246,96 @@ const settings = (values: Record<string, string>) =>
     update: jest.fn(),
   });
 
+class MemorySecrets {
+  readonly data = new Map<string, string>();
+  get = async (k: string) => this.data.get(k);
+  store = async (k: string, v: string) => {
+    this.data.set(k, v);
+  };
+  delete = async (k: string) => {
+    this.data.delete(k);
+  };
+  onDidChange = jest.fn();
+}
+let secrets: MemorySecrets;
+const sessions = () => new DipprSessions(secrets as unknown as SecretStorage);
+const saved = async () => sessions().load(mcpUrl);
+
+// What the person's browser does at Dippr's sign-in page: approve and return to the loopback.
+const browser = {
+  approve: true,
+  wrongState: false,
+  visited: [] as string[],
+};
+async function fakeBrowser(url: string) {
+  browser.visited.push(url);
+  const u = new URL(url);
+  if (!browser.approve || u.origin + u.pathname !== `${origin}/authorize`) {
+    return;
+  }
+  const redirect = u.searchParams.get("redirect_uri")!;
+  const code = `code-${as.codes.size + 1}`;
+  as.codes.set(code, {
+    challenge: u.searchParams.get("code_challenge")!,
+    redirect,
+  });
+  const back = new URL(redirect);
+  back.searchParams.set("code", code);
+  back.searchParams.set(
+    "state",
+    browser.wrongState ? "forged" : u.searchParams.get("state")!,
+  );
+  await fetch(back);
+}
+
+/** A person already signed in: tokens from an earlier sign-in. */
+async function signedIn() {
+  const t = mint();
+  await sessions().update(mcpUrl, {
+    client: { client_id: "cid-1", issuer: origin } as never,
+    tokens: { ...t, issuer: origin } as never,
+  });
+  return t;
+}
+
+const commandsUnderTest = () =>
+  new DipprAppsCommands(
+    () => secrets as unknown as SecretStorage,
+    undefined,
+    fakeBrowser,
+  );
+
 describe("DipprAppsCommands", () => {
   let pickIndex = 0;
   beforeEach(() => {
     seen.calls = [];
+    seen.auth = undefined;
     refuseConnect = false;
     connectorsOff = false;
+    as.refuseRefresh = false;
+    as.tokenRequests = [];
+    browser.approve = true;
+    browser.wrongState = false;
+    browser.visited = [];
+    secrets = new MemorySecrets();
     pickIndex = 0;
     delete process.env.DIPPR_MCP_URL;
     delete process.env.DIPPR_API_KEY;
-    settings({ dipprMcpUrl: mcpUrl, dipprApiKey: KEY });
+    settings({ dipprMcpUrl: mcpUrl });
     (window as Record<string, unknown>).showQuickPick = jest.fn(
       async (items: unknown) => (items as unknown[])[pickIndex],
     );
     (Uri.parse as jest.Mock).mockImplementation((value: unknown) => value);
     (env.openExternal as jest.Mock).mockClear();
     (window.showErrorMessage as jest.Mock).mockClear();
-    (window.showWarningMessage as jest.Mock).mockClear();
+    (window.showWarningMessage as jest.Mock).mockReset();
     (window.showInformationMessage as jest.Mock).mockClear();
   });
 
   it("connects a picked app with the picked method and opens Dippr's sign-in link", async () => {
-    await new DipprAppsCommands().connectApp();
-    expect(seen.auth).toBe(`Bearer ${KEY}`);
+    const t = await signedIn();
+    await commandsUnderTest().connectApp();
+    expect(seen.auth).toBe(`Bearer ${t.access_token}`);
     const picks = (window.showQuickPick as jest.Mock).mock.calls;
     const items = picks[0][0] as {
       label: string;
@@ -172,26 +360,29 @@ describe("DipprAppsCommands", () => {
   });
 
   it("says connectors are off when Dippr hides its connector tools, calling nothing", async () => {
+    await signedIn();
     connectorsOff = true;
-    await new DipprAppsCommands().connectApp();
+    await commandsUnderTest().connectApp();
     expect(window.showErrorMessage).toHaveBeenCalledWith(DIPPR_CONNECTORS_OFF);
     expect(seen.calls).toEqual([]);
     expect(env.openExternal).not.toHaveBeenCalled();
   });
 
   it("a cancelled method pick connects nothing", async () => {
+    await signedIn();
     let n = 0;
     (window as Record<string, unknown>).showQuickPick = jest.fn(
       async (items: unknown) =>
         n++ === 0 ? (items as unknown[])[0] : undefined,
     );
-    await new DipprAppsCommands().connectApp();
+    await commandsUnderTest().connectApp();
     expect(seen.calls.map((c) => c.name)).toEqual(["list_connectors"]);
     expect(env.openExternal).not.toHaveBeenCalled();
   });
 
   it("disconnects a connected app", async () => {
-    await new DipprAppsCommands().disconnectApp();
+    await signedIn();
+    await commandsUnderTest().disconnectApp();
     const items = (window.showQuickPick as jest.Mock).mock.calls[0][0] as {
       label: string;
     }[];
@@ -203,17 +394,18 @@ describe("DipprAppsCommands", () => {
   });
 
   it("an API-key refusal says to sign in as yourself and opens nothing", async () => {
+    await signedIn();
     refuseConnect = true;
-    await new DipprAppsCommands().connectApp();
+    await commandsUnderTest().connectApp();
     expect(env.openExternal).not.toHaveBeenCalled();
     expect(window.showErrorMessage).toHaveBeenCalledWith(
-      `connecting an app needs you signed in as yourself, not an API key Next: ${DIPPR_API_KEY_HINT}`,
+      `Connecting an app or asking for or withdrawing access needs you signed in as yourself, not an API key. Next: ${DIPPR_API_KEY_HINT}`,
     );
   });
 
   it("without Dippr configured it says so and calls nothing", async () => {
     settings({});
-    await new DipprAppsCommands().connectApp();
+    await commandsUnderTest().connectApp();
     expect(window.showWarningMessage).toHaveBeenCalledWith(
       DIPPR_NOT_CONFIGURED,
     );
@@ -221,18 +413,188 @@ describe("DipprAppsCommands", () => {
   });
 
   it("a cancelled pick connects nothing", async () => {
+    await signedIn();
     pickIndex = 99;
-    await new DipprAppsCommands().connectApp();
+    await commandsUnderTest().connectApp();
     expect(seen.calls.map((c) => c.name)).toEqual(["list_connectors"]);
     expect(env.openExternal).not.toHaveBeenCalled();
   });
 
   it("refuses a plain-http Dippr URL that is not local", async () => {
     await expect(
-      DipprAppsClient.open({
-        mcpUrl: "http://dippr.example.com/mcp",
-        apiKey: KEY,
-      }),
+      DipprAppsClient.open(
+        "http://dippr.example.com/mcp",
+        sessions().provider("http://dippr.example.com/mcp"),
+      ),
     ).rejects.toThrow("https");
+  });
+});
+
+describe("Dippr sign-in", () => {
+  beforeEach(() => {
+    seen.calls = [];
+    seen.auth = undefined;
+    as.refuseRefresh = false;
+    as.tokenRequests = [];
+    browser.approve = true;
+    browser.wrongState = false;
+    browser.visited = [];
+    secrets = new MemorySecrets();
+    settings({ dipprMcpUrl: mcpUrl });
+    (window as Record<string, unknown>).showQuickPick = jest.fn(
+      async (items: unknown) => (items as unknown[])[0],
+    );
+    (env.openExternal as jest.Mock).mockClear();
+    (window.showErrorMessage as jest.Mock).mockClear();
+    (window.showWarningMessage as jest.Mock).mockReset();
+    (window.showInformationMessage as jest.Mock).mockClear();
+  });
+
+  it("signs in through the browser with PKCE and keeps the tokens in SecretStorage", async () => {
+    expect(await commandsUnderTest().signIn()).toBe(true);
+    expect(window.showInformationMessage).toHaveBeenCalledWith(DIPPR_SIGNED_IN);
+    const authorize = new URL(browser.visited[0]);
+    expect(authorize.searchParams.get("code_challenge_method")).toBe("S256");
+    expect(authorize.searchParams.get("redirect_uri")).toMatch(
+      /^http:\/\/127\.0\.0\.1:\d+\/callback$/,
+    );
+    expect(authorize.searchParams.get("resource")).toBe(origin);
+    const exchange = as.tokenRequests.find(
+      (r) => r.grant_type === "authorization_code",
+    );
+    expect(exchange?.code_verifier).toBeTruthy();
+    const kept = await saved();
+    expect(kept.tokens?.access_token).toMatch(/^at-/);
+    expect(kept.tokens?.refresh_token).toMatch(/^rt-/);
+    expect(kept.client?.client_id).toBe("cid-1");
+    expect([...secrets.data.keys()]).toEqual([`dippr.oauth:${origin}`]);
+  });
+
+  it("then connects with the person's token, not the API key", async () => {
+    settings({ dipprMcpUrl: mcpUrl, dipprApiKey: KEY });
+    await commandsUnderTest().signIn();
+    const token = (await saved()).tokens?.access_token;
+    await commandsUnderTest().connectApp();
+    expect(seen.auth).toBe(`Bearer ${token}`);
+    expect(seen.calls.map((c) => c.name)).toEqual([
+      "list_connectors",
+      "connect_connector",
+    ]);
+  });
+
+  it("a sign-in answer with another state is ignored and keeps no tokens", async () => {
+    browser.wrongState = true;
+    expect(await commandsUnderTest().signIn()).toBe(false);
+    expect(window.showErrorMessage).toHaveBeenCalledWith(
+      expect.stringContaining("did not match this sign-in"),
+    );
+    expect((await saved()).tokens).toBeUndefined();
+    expect(
+      as.tokenRequests.some((r) => r.grant_type === "authorization_code"),
+    ).toBe(false);
+  });
+
+  it("a browser that never comes back times out and keeps no tokens", async () => {
+    browser.approve = false;
+    await expect(
+      sessions().signIn(mcpUrl, fakeBrowser, { timeoutMs: 50 }),
+    ).rejects.toThrow("timed out");
+    expect((await saved()).tokens).toBeUndefined();
+  });
+
+  it("refuses to open a sign-in page that is not https", async () => {
+    // The authorization server named by Dippr's metadata decides the page; plain http off this
+    // machine is refused before the browser opens.
+    const open = jest.fn(async () => undefined);
+    const realFetch = global.fetch;
+    global.fetch = (async (input: string | URL, init?: RequestInit) => {
+      const res = await realFetch(input, init);
+      if (String(input).endsWith("/.well-known/oauth-authorization-server")) {
+        const meta = (await res.json()) as Record<string, unknown>;
+        meta.authorization_endpoint = "http://dippr.example.com/authorize";
+        return new Response(JSON.stringify(meta), {
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return res;
+    }) as typeof fetch;
+    try {
+      await expect(
+        sessions().signIn(mcpUrl, open, { timeoutMs: 1000 }),
+      ).rejects.toThrow("must be https");
+    } finally {
+      global.fetch = realFetch;
+    }
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("refreshes a lapsed token and keeps the new one", async () => {
+    const t = await signedIn();
+    as.live.delete(t.access_token);
+    await commandsUnderTest().disconnectApp();
+    expect(
+      as.tokenRequests.map((r) => [r.grant_type, r.refresh_token]),
+    ).toEqual([["refresh_token", t.refresh_token]]);
+    const kept = (await saved()).tokens!;
+    expect(kept.access_token).not.toBe(t.access_token);
+    expect(seen.auth).toBe(`Bearer ${kept.access_token}`);
+    expect(seen.calls.map((c) => c.name)).toContain("disconnect_connector");
+  });
+
+  it("a refused refresh asks to sign in again, opens no browser and calls nothing", async () => {
+    const t = await signedIn();
+    as.live.delete(t.access_token);
+    as.refuseRefresh = true;
+    await commandsUnderTest().connectApp();
+    expect(window.showWarningMessage).toHaveBeenCalledWith(
+      `${DIPPR_SIGN_IN_NEEDED} Sign in again.`,
+      DIPPR_SIGN_IN,
+    );
+    expect(browser.visited).toEqual([]);
+    expect(seen.calls).toEqual([]);
+    expect((await saved()).tokens).toBeUndefined();
+  });
+
+  it("with only an API key, connect says to sign in and never calls Dippr", async () => {
+    settings({ dipprMcpUrl: mcpUrl, dipprApiKey: KEY });
+    await commandsUnderTest().connectApp();
+    expect(window.showWarningMessage).toHaveBeenCalledWith(
+      DIPPR_KEY_ONLY,
+      DIPPR_SIGN_IN,
+    );
+    expect(seen.auth).toBeUndefined();
+    expect(seen.calls).toEqual([]);
+    expect(browser.visited).toEqual([]);
+  });
+
+  it("with only an API key, disconnect says to sign in and never calls Dippr", async () => {
+    settings({ dipprMcpUrl: mcpUrl, dipprApiKey: KEY });
+    await commandsUnderTest().disconnectApp();
+    expect(window.showWarningMessage).toHaveBeenCalledWith(
+      DIPPR_KEY_ONLY,
+      DIPPR_SIGN_IN,
+    );
+    expect(seen.auth).toBeUndefined();
+    expect(seen.calls).toEqual([]);
+  });
+
+  it("choosing Sign in from the prompt signs in and then connects", async () => {
+    (window.showWarningMessage as jest.Mock).mockImplementation(
+      async () => DIPPR_SIGN_IN,
+    );
+    await commandsUnderTest().connectApp();
+    expect(browser.visited).toHaveLength(1);
+    expect(browser.visited[0]).toContain("/authorize");
+    expect(env.openExternal).toHaveBeenCalledTimes(1);
+    expect(seen.calls.map((c) => c.name)).toEqual([
+      "list_connectors",
+      "connect_connector",
+    ]);
+  });
+
+  it("sign out forgets the tokens", async () => {
+    await signedIn();
+    await commandsUnderTest().signOut();
+    expect(secrets.data.size).toBe(0);
   });
 });

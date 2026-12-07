@@ -123,7 +123,9 @@ export class VSCodeCommands implements Disposable {
     private telemetry: TelemetryService,
     private whatsNewPanel: WhatsNewPanel,
   ) {
-    const dipprApps = new DipprAppsCommands();
+    const dipprApps = new DipprAppsCommands(
+      () => this.dbtProjectContainer.secrets,
+    );
     this.disposables.push(
       this.cteProfilerService,
       this.cteProfilerDecorationProvider,
@@ -132,6 +134,12 @@ export class VSCodeCommands implements Disposable {
       ),
       commands.registerCommand("dbtPowerUser.disconnectDipprApp", () =>
         dipprApps.disconnectApp(),
+      ),
+      commands.registerCommand("dbtPowerUser.signInToDippr", () =>
+        dipprApps.signIn(),
+      ),
+      commands.registerCommand("dbtPowerUser.signOutOfDippr", () =>
+        dipprApps.signOut(),
       ),
       commands.registerCommand(
         "dbtPowerUser.checkIfDbtIsInstalled",

@@ -96,7 +96,7 @@
             "type": "string",
             "scope": "application",
             "default": "",
-            "markdownDescription": "Your personal Dippr API key. Set by Connect to Dippr."
+            "markdownDescription": "Your personal Dippr API key. Set by Connect to Dippr. Dippr does not let an API key connect or disconnect your apps: run **Altimate: Sign in to Dippr** for that."
           },
           "dbt.altimateUrl": {
             "scope": "window",
@@ -486,6 +486,16 @@
       {
         "command": "dbtPowerUser.disconnectDipprApp",
         "title": "Disconnect an app",
+        "category": "Altimate"
+      },
+      {
+        "command": "dbtPowerUser.signInToDippr",
+        "title": "Sign in to Dippr",
+        "category": "Altimate"
+      },
+      {
+        "command": "dbtPowerUser.signOutOfDippr",
+        "title": "Sign out of Dippr",
         "category": "Altimate"
       },
       {
