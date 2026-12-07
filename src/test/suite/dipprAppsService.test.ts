@@ -28,6 +28,7 @@ import {
   DIPPR_COPY_LINK,
   DIPPR_KEY_ONLY,
   DIPPR_NOT_CONFIGURED,
+  DIPPR_REMOTE_WINDOW,
   DIPPR_RETRY,
   DIPPR_SIGN_IN,
   DIPPR_SIGN_IN_AGAIN,
@@ -1331,6 +1332,67 @@ describe("Dippr sign-in", () => {
       "list_connectors",
       "connect_connector",
     ]);
+  });
+
+  describe("in a remote window", () => {
+    let listen: jest.SpiedFunction<typeof http.Server.prototype.listen>;
+    beforeEach(() => {
+      (env as Record<string, unknown>).remoteName = "dev-container";
+      listen = jest.spyOn(http.Server.prototype, "listen");
+    });
+    afterEach(() => {
+      delete (env as Record<string, unknown>).remoteName;
+      listen.mockRestore();
+    });
+
+    it("Sign in says to sign in from a local window, with no listener, browser or request", async () => {
+      const before = requests;
+      expect(await commandsUnderTest().signIn()).toBe(false);
+      expect(errors()).toEqual([DIPPR_REMOTE_WINDOW]);
+      expect(listen).not.toHaveBeenCalled();
+      expect(browser.visited).toEqual([]);
+      expect(requests).toBe(before);
+      expect(secrets.data.size).toBe(0);
+    });
+
+    it("Connect's sign-in offer says so up front, with no Sign in button", async () => {
+      const before = requests;
+      await commandsUnderTest().connectApp();
+      expect(window.showWarningMessage).toHaveBeenCalledWith(
+        `${DIPPR_SIGN_IN_NEEDED} ${DIPPR_REMOTE_WINDOW}`,
+      );
+      expect(listen).not.toHaveBeenCalled();
+      expect(browser.visited).toEqual([]);
+      expect(requests).toBe(before);
+    });
+
+    it("Disconnect with only an API key says so up front too", async () => {
+      settings({ dipprMcpUrl: mcpUrl, dipprApiKey: KEY });
+      await commandsUnderTest().disconnectApp();
+      expect(window.showWarningMessage).toHaveBeenCalledWith(
+        `${DIPPR_KEY_ONLY} ${DIPPR_REMOTE_WINDOW}`,
+      );
+      expect(listen).not.toHaveBeenCalled();
+    });
+
+    it("a person already signed in still connects apps", async () => {
+      await signedIn();
+      await commandsUnderTest().connectApp();
+      expect(seen.calls.map((c) => c.name)).toEqual([
+        "list_connectors",
+        "connect_connector",
+      ]);
+    });
+  });
+
+  it("in a local window, Sign in starts the loopback listener as before", async () => {
+    const listen = jest.spyOn(http.Server.prototype, "listen");
+    try {
+      expect(await commandsUnderTest().signIn()).toBe(true);
+      expect(listen).toHaveBeenCalledWith(0, "127.0.0.1", expect.anything());
+    } finally {
+      listen.mockRestore();
+    }
   });
 
   it("sign out forgets the tokens", async () => {

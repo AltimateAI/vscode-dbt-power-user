@@ -96,6 +96,8 @@ export const DIPPR_SIGNED_IN = "Signed in to Dippr.";
 export const DIPPR_SIGNED_OUT = "Signed out of Dippr.";
 export const DIPPR_SIGN_IN_AGAIN =
   "Dippr did not accept your sign-in. Sign in to Dippr again.";
+export const DIPPR_REMOTE_WINDOW =
+  "Signing in to Dippr is not supported in remote windows (Dev Containers, SSH, WSL, Codespaces) yet. Sign in from a local VS Code window.";
 export const DIPPR_COPY_LINK = "Copy sign-in link";
 export const DIPPR_RETRY = "Retry";
 export const DIPPR_REQUEST_TIMEOUT_MS = 30_000;
@@ -459,6 +461,9 @@ const busy = <T>(title: string, task: () => Promise<T>): Promise<T> =>
     ),
   );
 
+/** A Dev Container, SSH, WSL or Codespaces window: the extension host is not on this machine. */
+const inRemoteWindow = () => !!env.remoteName;
+
 type Offer = {
   app: DipprConnector;
   action: "connect" | "reconnect" | "request";
@@ -514,6 +519,11 @@ export class DipprAppsCommands {
     if (!cfg) {
       return false;
     }
+    // The browser's redirect to the loopback listener would not reach a remote extension host.
+    if (inRemoteWindow()) {
+      fail(DIPPR_REMOTE_WINDOW);
+      return false;
+    }
     const mcpUrl = cfg.mcpUrl;
     try {
       await window.withProgress(
@@ -547,6 +557,10 @@ export class DipprAppsCommands {
     message: string,
     cfg: DipprConfig,
   ): Promise<boolean> {
+    if (inRemoteWindow()) {
+      warn(`${message} ${DIPPR_REMOTE_WINDOW}`);
+      return false;
+    }
     const choice = await warn(message, DIPPR_SIGN_IN);
     return choice === DIPPR_SIGN_IN && this.signIn(cfg);
   }
