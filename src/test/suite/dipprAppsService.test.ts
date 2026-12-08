@@ -43,6 +43,7 @@ import {
   BROWSER_NOT_OPENED,
   DipprSessions,
   OpenBrowser,
+  SIGNED_OUT_DURING_SIGN_IN,
 } from "../../services/dipprSignIn";
 
 const KEY = "alt_fixture-dippr-key-xxxx";
@@ -1246,18 +1247,73 @@ describe("Dippr sign-in", () => {
     expect(tokenWrites).toEqual([]);
   });
 
-  it("a sign-out during a sign-in is not undone when the sign-in finishes", async () => {
-    let release!: () => void;
-    as.hold["/token"] = new Promise<void>((ok) => (release = ok));
-    const signing = sessions().signIn(mcpUrl, fakeBrowser);
-    while (!browser.visited.length) {
-      await new Promise((r) => setTimeout(r, 10));
+  describe("a sign-out during a sign-in", () => {
+    let release: () => void = () => undefined;
+    afterEach(() => release());
+
+    /** Starts a sign-in and resolves once Dippr has the token exchange, which it holds. */
+    async function atTokenExchange<T>(
+      signIn: () => Promise<T>,
+    ): Promise<{ signing: Promise<T> }> {
+      as.hold["/token"] = new Promise<void>((ok) => (release = ok));
+      const arrived = new Promise<void>((ok) => (as.arrived["/token"] = ok));
+      const signing = signIn();
+      signing.catch(() => undefined);
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        await Promise.race([
+          arrived,
+          signing.then(() => {
+            throw new Error("the sign-in ended before the token exchange");
+          }),
+          new Promise((_ok, no) => {
+            timer = setTimeout(
+              () => no(new Error("no token exchange within 5 s")),
+              5000,
+            );
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+      // Wrapped: an async function returning the promise itself would wait for it to settle.
+      return { signing };
     }
-    await new Promise((r) => setTimeout(r, 50));
-    await sessions().signOut(mcpUrl);
-    release();
-    await signing;
-    expect(secrets.data.size).toBe(0);
+
+    it("is not undone, and the sign-in says it was not kept", async () => {
+      const { signing } = await atTokenExchange(() =>
+        sessions().signIn(mcpUrl, fakeBrowser),
+      );
+      await sessions().signOut(mcpUrl);
+      release();
+      await expect(signing).rejects.toThrow(SIGNED_OUT_DURING_SIGN_IN);
+      expect(secrets.data.size).toBe(0);
+    });
+
+    it("makes Sign in report that, not success, and Connect not go on", async () => {
+      (window.showWarningMessage as jest.Mock).mockImplementation(
+        async () => DIPPR_SIGN_IN,
+      );
+      const { signing: connecting } = await atTokenExchange(() =>
+        commandsUnderTest().connectApp(),
+      );
+      await sessions().signOut(mcpUrl);
+      release();
+      await connecting;
+      expect(errors()).toEqual([SIGNED_OUT_DURING_SIGN_IN]);
+      expect(window.showInformationMessage).not.toHaveBeenCalledWith(
+        DIPPR_SIGNED_IN,
+      );
+      expect(seen.calls.map((c) => c.name)).toEqual([]);
+      expect(secrets.data.size).toBe(0);
+    });
+
+    it("leaves a sign-in started after it free to sign in", async () => {
+      await signedIn();
+      await sessions().signOut(mcpUrl);
+      await sessions().signIn(mcpUrl, fakeBrowser);
+      expect((await saved()).tokens?.access_token).toMatch(/^at-/);
+    });
   });
 
   it("a refresh that lands after Sign out does not sign the person back in", async () => {

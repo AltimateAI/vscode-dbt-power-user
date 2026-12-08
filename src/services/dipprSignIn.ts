@@ -38,6 +38,9 @@ export type OpenBrowser = (url: string) => Promise<boolean>;
 export const BROWSER_NOT_OPENED =
   "VS Code could not open your browser for the Dippr sign-in, so nothing was signed in. Try again.";
 
+export const SIGNED_OUT_DURING_SIGN_IN =
+  "You signed out of Dippr while this sign-in was running, so it was not kept. Sign in again to continue.";
+
 type Saved = { client?: OAuthClientInformationMixed; tokens?: OAuthTokens };
 
 const isLoopback = (u: URL) =>
@@ -404,11 +407,18 @@ export class DipprSessions {
         open,
         stopped: run.stopped,
       });
+      // A sign-out while this ran voided its writes: it must not report a sign-in it did not keep.
+      const keptOrThrow = () => {
+        if (this.generation(mcpUrl) !== generation) {
+          throw new Error(SIGNED_OUT_DURING_SIGN_IN);
+        }
+      };
       // A still-valid refresh token signs in without the browser.
       if (
         (await until(auth(provider, { serverUrl: mcpUrl, fetchFn }))) ===
         "AUTHORIZED"
       ) {
+        keptOrThrow();
         return;
       }
       const code = await until(callback.code);
@@ -418,6 +428,7 @@ export class DipprSessions {
       if (done !== "AUTHORIZED") {
         throw new Error("Dippr did not finish the sign-in. Try again.");
       }
+      keptOrThrow();
     } finally {
       run.dispose();
       void starting?.then(
