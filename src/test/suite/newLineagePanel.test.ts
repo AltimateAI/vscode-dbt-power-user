@@ -2744,6 +2744,17 @@ describe("NewLineagePanel — partial-graph notice", () => {
       expect(posted("render").length).toBeGreaterThan(rendered);
       expect(lastRender().node).toEqual({ table: "model.p.stg_orders" });
       expect(lastRender().redraw).toBeUndefined();
+      // Logged as the redraw check, not as a lineage card detail.
+      expect((panel as any).dbtTerminal.debug).toHaveBeenCalledWith(
+        "Lineage:servedNeighboursChanged",
+        expect.any(String),
+        expect.any(Error),
+      );
+      expect((panel as any).dbtTerminal.debug).not.toHaveBeenCalledWith(
+        "Lineage:buildCard",
+        expect.anything(),
+        expect.anything(),
+      );
     });
   });
 
