@@ -74,6 +74,10 @@ const as = {
   tokenRequests: [] as Record<string, string>[],
   // A path whose answer waits for this promise: a slow or stalled Dippr.
   hold: {} as Record<string, Promise<void>>,
+  // Called when a request for the path arrives, before any hold.
+  arrived: {} as Record<string, () => void>,
+  // Paths whose client hung up before the answer was sent.
+  dropped: [] as string[],
 };
 // Every HTTP request the fake Dippr received, whatever it was for.
 let requests = 0;
@@ -291,6 +295,12 @@ beforeAll(async () => {
   server = http.createServer(async (req, res) => {
     requests += 1;
     const path = new URL(req.url ?? "/", "http://x").pathname;
+    as.arrived[path]?.();
+    res.on("close", () => {
+      if (!res.writableEnded) {
+        as.dropped.push(path);
+      }
+    });
     await as.hold[path];
     if (await authServer(req, res, path)) {
       return;
@@ -417,6 +427,8 @@ function resetAll() {
   as.refuseRefresh = false;
   as.tokenRequests = [];
   as.hold = {};
+  as.arrived = {};
+  as.dropped = [];
   browser.approve = true;
   browser.opens = true;
   browser.forgedFirst = false;
@@ -899,6 +911,30 @@ describe("DipprAppsCommands", () => {
       expect(errors()).toEqual([
         `Dippr at ${origin} did not answer in time. Check your network or proxy, then try again.`,
       ]);
+    });
+
+    it("gives up a stalled OAuth discovery request, not only the command", async () => {
+      await signedIn();
+      as.live.clear();
+      let release!: () => void;
+      as.hold["/.well-known/oauth-protected-resource"] = new Promise<void>(
+        (ok) => (release = ok),
+      );
+      as.hold["/.well-known/oauth-protected-resource/mcp"] =
+        as.hold["/.well-known/oauth-protected-resource"];
+      try {
+        await commandsUnderTest({ timeoutMs: 200 }).connectApp();
+        expect(errors()).toEqual([
+          `Dippr at ${origin} did not answer in time. Check your network or proxy, then try again.`,
+        ]);
+        // The stalled discovery request itself is given up, not left open behind the command.
+        await new Promise((r) => setTimeout(r, 300));
+        expect(as.dropped).toContainEqual(
+          expect.stringMatching(/^\/\.well-known\/oauth-protected-resource/),
+        );
+      } finally {
+        release();
+      }
     });
 
     it("shows progress while it waits for Dippr", async () => {

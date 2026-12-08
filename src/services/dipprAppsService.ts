@@ -229,11 +229,18 @@ function bodyOf(result: Record<string, unknown>): Record<string, unknown> {
   return { message: firstText };
 }
 
-/** POSTs give up after timeoutMs; the long-lived GET stream is left to the SDK. */
+/** The SDK's long-lived server-sent event stream: a GET that accepts text/event-stream. */
+const isEventStream = (init?: RequestInit) =>
+  (init?.method ?? "GET").toUpperCase() === "GET" &&
+  (new Headers(init?.headers).get("accept") ?? "").includes(
+    "text/event-stream",
+  );
+
+/** Requests give up after timeoutMs, OAuth discovery GETs included; the event stream stays open. */
 const boundedFetch =
   (timeoutMs: number): FetchLike =>
   (input, init) => {
-    if ((init?.method ?? "GET").toUpperCase() === "GET") {
+    if (isEventStream(init)) {
       return fetch(input, init);
     }
     const deadline = AbortSignal.timeout(timeoutMs);
