@@ -106,6 +106,15 @@ interface FileNameTemplateMap {
  */
 export type PreviewMode = "inline" | "as-model" | "inline-then-offer";
 
+// A failed dbt deps, as @altimateai/dbt-integration keeps it: dbt's reason with
+// the credentials in URLs masked, and whether it was the automatic run.
+export interface DepsFailure {
+  reason: string;
+  exitCode?: number | null;
+  endedAt: number;
+  automatic: boolean;
+}
+
 /**
  * A run of the saved node behind a previewed file: which node to select, the
  * SQL that node was built from, and the file it came from so the prompt can
@@ -1285,6 +1294,17 @@ export class DBTProject implements Disposable {
   async installDeps(silent = false) {
     this.telemetry.sendTelemetryEvent("installDeps");
     return this.dbtProjectIntegration.installDeps(silent);
+  }
+
+  // How the last dbt deps Power User ran for this project failed, if it did.
+  // Older @altimateai/dbt-integration releases don't keep it.
+  getDepsFailure(): DepsFailure | undefined {
+    const adapter = this.dbtProjectIntegration as {
+      getDepsFailure?: () => DepsFailure | undefined;
+    };
+    return typeof adapter.getDepsFailure === "function"
+      ? adapter.getDepsFailure()
+      : undefined;
   }
 
   async compileNode(modelName: string): Promise<string | undefined> {

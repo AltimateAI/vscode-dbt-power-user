@@ -2281,3 +2281,25 @@ describe("DBTProject Test Suite", () => {
     });
   });
 });
+
+describe("DBTProject.getDepsFailure", () => {
+  const failure = {
+    reason: "Runtime Error Could not connect to hub.getdbt.com",
+    exitCode: 2,
+    endedAt: 1,
+    automatic: true,
+  };
+  const read = (dbtProjectIntegration: object) =>
+    DBTProject.prototype.getDepsFailure.call({
+      dbtProjectIntegration,
+    } as unknown as DBTProject);
+
+  it("reads how the last dbt deps failed from dbt-integration", () => {
+    expect(read({ getDepsFailure: () => failure })).toBe(failure);
+    expect(read({ getDepsFailure: () => undefined })).toBeUndefined();
+  });
+
+  it("is undefined on a dbt-integration that doesn't keep it", () => {
+    expect(read({})).toBeUndefined();
+  });
+});
