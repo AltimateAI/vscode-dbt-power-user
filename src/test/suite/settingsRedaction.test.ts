@@ -19,6 +19,16 @@ describe("diagnostics settings redaction", () => {
     expect(diagnosticsValue("dipprApiKey", undefined)).toBeUndefined();
   });
 
+  it("removes a username and password from a URL and keeps the rest", () => {
+    expect(
+      diagnosticsValue("dipprMcpUrl", "https://ann:s3cret@a.mcp.x/mcp?x=1"),
+    ).toBe("https://a.mcp.x/mcp?x=1");
+    expect(diagnosticsValue("dipprMcpUrl", "https://ann@a.mcp.x/")).toBe(
+      "https://a.mcp.x/",
+    );
+    expect(diagnosticsValue("dipprMcpUrl", "not a url")).toBe("not a url");
+  });
+
   it("prints other settings as they are", () => {
     expect(diagnosticsValue("dipprMcpUrl", "https://a.mcp.x/")).toBe(
       "https://a.mcp.x/",
