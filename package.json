@@ -918,19 +918,19 @@
       "commandPalette": [
         {
           "command": "dbtPowerUser.connectDipprApp",
-          "when": "dbtPowerUser.dipprConfigured"
+          "when": "config.dbt.dipprMcpUrl || dbtPowerUser.dipprConfigured"
         },
         {
           "command": "dbtPowerUser.disconnectDipprApp",
-          "when": "dbtPowerUser.dipprConfigured"
+          "when": "config.dbt.dipprMcpUrl || dbtPowerUser.dipprConfigured"
         },
         {
           "command": "dbtPowerUser.signInToDippr",
-          "when": "dbtPowerUser.dipprConfigured"
+          "when": "config.dbt.dipprMcpUrl || dbtPowerUser.dipprConfigured"
         },
         {
           "command": "dbtPowerUser.signOutOfDippr",
-          "when": "dbtPowerUser.dipprConfigured"
+          "when": "config.dbt.dipprMcpUrl || dbtPowerUser.dipprConfigured"
         }
       ],
       "file/newFile": [

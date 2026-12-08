@@ -1664,11 +1664,13 @@ describe("Dippr commands in package.json", () => {
   ];
 
   it("hide each command from the palette until Dippr is configured", () => {
+    // The setting itself shows them before the extension activates, as in a window with no dbt
+    // project; the context key adds DIPPR_MCP_URL once it has.
     for (const id of ids) {
       expect(
         pkg.contributes.menus.commandPalette.find((m) => m.command === id)
           ?.when,
-      ).toBe(DIPPR_CONFIGURED_CONTEXT);
+      ).toBe(`config.dbt.dipprMcpUrl || ${DIPPR_CONFIGURED_CONTEXT}`);
     }
   });
 
