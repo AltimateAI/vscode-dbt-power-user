@@ -55,6 +55,7 @@ import {
 } from "../utils";
 import { SendMessageProps } from "./altimateWebviewProvider";
 import { NewDocsGenPanel } from "./newDocsGenPanel";
+import { getNonce } from "./webviewNonce";
 import path = require("path");
 
 export enum Source {
@@ -1234,16 +1235,6 @@ function getHtml(webview: Webview, extensionUri: Uri) {
     .replace(/__THEME__/g, theme)
     .replace(/__NONCE__/g, getNonce())
     .replace(/__CSPSOURCE__/g, webview.cspSource);
-}
-
-function getNonce() {
-  let text = "";
-  const possible =
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-  for (let i = 0; i < 32; i++) {
-    text += possible.charAt(Math.floor(Math.random() * possible.length));
-  }
-  return text;
 }
 
 function getUri(webview: Webview, extensionUri: Uri, pathList: string[]) {
