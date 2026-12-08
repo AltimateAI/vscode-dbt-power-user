@@ -95,10 +95,21 @@ class DipprOAuthProvider implements OAuthClientProvider {
     return (await this.sessions.load(this.mcpUrl)).client;
   }
 
-  async saveClientInformation(client: OAuthClientInformationMixed) {
-    if (!this.stopped) {
-      await this.sessions.update(this.mcpUrl, { client }, this.generation);
+  /** Saves for a sign-in only while it is still running: see DipprSessions.update. */
+  private save(patch: Partial<Saved>) {
+    if (this.stopped) {
+      return Promise.resolve();
     }
+    return this.sessions.update(
+      this.mcpUrl,
+      patch,
+      this.generation,
+      () => !this.stopped,
+    );
+  }
+
+  async saveClientInformation(client: OAuthClientInformationMixed) {
+    await this.save({ client });
   }
 
   async tokens() {
@@ -107,9 +118,7 @@ class DipprOAuthProvider implements OAuthClientProvider {
   }
 
   async saveTokens(tokens: OAuthTokens) {
-    if (!this.stopped) {
-      await this.sessions.update(this.mcpUrl, { tokens }, this.generation);
-    }
+    await this.save({ tokens });
   }
 
   /** Outside an explicit sign-in, a lapsed session asks the person instead of opening a browser. */
@@ -309,18 +318,30 @@ export class DipprSessions {
     }
   }
 
-  /** Merges patch into the saved sign-in, unless the person signed out after `generation`. */
+  /**
+   * Merges patch into the saved sign-in, unless the person signed out after `generation` or `live`
+   * turns false. A write that `live` stops while it is under way puts back what it replaced, under
+   * the same lock, so a cancelled sign-in leaves nothing behind and undoes no other write.
+   */
   update(
     mcpUrl: string,
     patch: Partial<Saved>,
     generation = this.generation(mcpUrl),
+    live: () => boolean = () => true,
   ): Promise<void> {
     return this.locked(mcpUrl, async (state) => {
-      if (state.generation !== generation) {
+      if (state.generation !== generation || !live()) {
         return;
       }
+      const key = this.key(mcpUrl);
+      const before = await this.secrets.get(key);
       const next = { ...(await this.load(mcpUrl)), ...patch };
-      await this.secrets.store(this.key(mcpUrl), JSON.stringify(next));
+      await this.secrets.store(key, JSON.stringify(next));
+      if (!live()) {
+        await (before === undefined
+          ? this.secrets.delete(key)
+          : this.secrets.store(key, before));
+      }
     });
   }
 
@@ -365,13 +386,18 @@ export class DipprSessions {
       options.cancel,
     );
     const state = randomBytes(16).toString("base64url");
-    let callback: Callback | undefined;
+    // Owns the loopback listener from the moment it starts, even when the sign-in stops first.
+    let starting: Promise<Callback> | undefined;
     // Discovery, registration and the token exchange stop with the sign-in, not after it.
     const fetchFn = (url: string | URL, init?: RequestInit) =>
       fetch(url, { ...init, signal: run.signal });
     const until = <T>(p: Promise<T>) => Promise.race([p, run.stop]);
     try {
-      callback = await until(listenForCallback(state, run.stop));
+      if (run.stopped()) {
+        await run.stop;
+      }
+      starting = listenForCallback(state, run.stop);
+      const callback = await until(starting);
       const provider = new DipprOAuthProvider(this, mcpUrl, generation, {
         redirectUrl: callback.redirectUrl,
         state,
@@ -394,7 +420,10 @@ export class DipprSessions {
       }
     } finally {
       run.dispose();
-      callback?.close();
+      void starting?.then(
+        (c) => c.close(),
+        () => undefined,
+      );
     }
   }
 }

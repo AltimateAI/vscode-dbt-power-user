@@ -1098,6 +1098,110 @@ describe("Dippr sign-in", () => {
       expect((await saved()).tokens).toBeUndefined();
     });
 
+    it("Cancel while the tokens are being stored leaves no tokens behind", async () => {
+      const c = cancelToken();
+      const store = secrets.store;
+      secrets.store = async (k: string, v: string) => {
+        if (v.includes("access_token")) {
+          c.cancel();
+          await new Promise((r) => setTimeout(r, 20));
+        }
+        await store(k, v);
+      };
+      await expect(
+        sessions().signIn(mcpUrl, fakeBrowser, { cancel: c.token as never }),
+      ).rejects.toThrow("cancelled");
+      await new Promise((r) => setTimeout(r, 50));
+      const kept = await saved();
+      expect(kept.tokens).toBeUndefined();
+      // What was there before the cancelled write, the client registration, is kept.
+      expect(kept.client?.client_id).toBe("cid-1");
+    });
+
+    it("Cancel while the token write waits its turn writes no tokens", async () => {
+      const c = cancelToken();
+      let open!: () => void;
+      const gate = new Promise<void>((ok) => (open = ok));
+      const store = secrets.store;
+      const tokenWrites: string[] = [];
+      secrets.store = async (k: string, v: string) => {
+        if (v.includes("blocker")) {
+          await gate;
+        }
+        if (v.includes("access_token")) {
+          tokenWrites.push(v);
+        }
+        await store(k, v);
+      };
+      // Another write holds the lock when the token exchange answers.
+      let blocking: Promise<void> | undefined;
+      as.arrived["/token"] = () => {
+        blocking = sessions().update(mcpUrl, {
+          client: { client_id: "blocker" } as never,
+        });
+      };
+      const signing = sessions().signIn(mcpUrl, fakeBrowser, {
+        cancel: c.token as never,
+      });
+      signing.catch(() => undefined);
+      try {
+        const deadline = Date.now() + 5000;
+        while (!as.tokenRequests.length && Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 10));
+        }
+        await new Promise((r) => setTimeout(r, 100));
+        c.cancel();
+        await expect(signing).rejects.toThrow("cancelled");
+      } finally {
+        open();
+      }
+      await blocking;
+      await new Promise((r) => setTimeout(r, 50));
+      expect(tokenWrites).toEqual([]);
+      expect((await saved()).tokens).toBeUndefined();
+    });
+
+    it("an already cancelled sign-in starts no loopback listener", async () => {
+      const listen = jest.spyOn(http.Server.prototype, "listen");
+      const c = cancelToken();
+      c.token.isCancellationRequested = true;
+      try {
+        await expect(
+          sessions().signIn(mcpUrl, fakeBrowser, { cancel: c.token as never }),
+        ).rejects.toThrow("cancelled");
+        expect(listen).not.toHaveBeenCalled();
+      } finally {
+        listen.mockRestore();
+      }
+    });
+
+    it("Cancel while the loopback listener starts still closes it", async () => {
+      const c = cancelToken();
+      const original = http.Server.prototype.listen;
+      let listener: http.Server | undefined;
+      const listen = jest
+        .spyOn(http.Server.prototype, "listen")
+        .mockImplementation(function (this: http.Server, ...args: unknown[]) {
+          listener = this;
+          c.cancel();
+          return (original as (...a: unknown[]) => http.Server).apply(
+            this,
+            args,
+          );
+        });
+      try {
+        await expect(
+          sessions().signIn(mcpUrl, fakeBrowser, { cancel: c.token as never }),
+        ).rejects.toThrow("cancelled");
+      } finally {
+        listen.mockRestore();
+      }
+      await new Promise((r) => setTimeout(r, 50));
+      expect(listener).toBeDefined();
+      expect(listener?.listening).toBe(false);
+      expect(browser.visited).toEqual([]);
+    });
+
     it("the timeout covers a stalled token exchange, and a late answer saves nothing", async () => {
       holdPath("/token");
       await expect(
@@ -1117,6 +1221,14 @@ describe("Dippr sign-in", () => {
     const realFetch = global.fetch;
     global.fetch = ((input: string | URL, init?: RequestInit) =>
       realFetch(input, { ...init, signal: undefined })) as typeof fetch;
+    const store = secrets.store;
+    const tokenWrites: string[] = [];
+    secrets.store = async (k: string, v: string) => {
+      if (v.includes("access_token")) {
+        tokenWrites.push(v);
+      }
+      await store(k, v);
+    };
     try {
       await expect(
         sessions().signIn(mcpUrl, fakeBrowser, { timeoutMs: 300 }),
@@ -1130,6 +1242,8 @@ describe("Dippr sign-in", () => {
       as.tokenRequests.filter((r) => r.grant_type === "authorization_code"),
     ).toHaveLength(1);
     expect((await saved()).tokens).toBeUndefined();
+    // Not even briefly: a stopped sign-in does not write the tokens at all.
+    expect(tokenWrites).toEqual([]);
   });
 
   it("a sign-out during a sign-in is not undone when the sign-in finishes", async () => {
