@@ -35,6 +35,7 @@ import { SharedStateService } from "../services/sharedStateService";
 import { UsersService } from "../services/usersService";
 import { TelemetryService } from "../telemetry";
 import { extendErrorWithSupportLinks } from "../utils";
+import { getNonce } from "./webviewNonce";
 import path = require("path");
 
 export type UpdateConfigProps = {
@@ -939,14 +940,4 @@ export class AltimateWebviewProvider implements WebviewViewProvider {
       }
     }
   }
-}
-
-function getNonce() {
-  let text = "";
-  const possible =
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-  for (let i = 0; i < 32; i++) {
-    text += possible.charAt(Math.floor(Math.random() * possible.length));
-  }
-  return text;
 }

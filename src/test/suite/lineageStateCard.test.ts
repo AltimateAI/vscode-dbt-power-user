@@ -1,6 +1,7 @@
 import { describe, expect, it } from "@jest/globals";
 import * as path from "path";
 import {
+  checkedAgainLine,
   ENV_VAR_DOCS_URL,
   lineageCard,
   LineageCardInput,
@@ -220,6 +221,44 @@ describe("lineageCard", () => {
     expect(plain.actions[0].id).toBe("openEnvVarDocs");
   });
 
+  it("lists where Power User reads variables, with Try again after the fix", () => {
+    const result = card("Env var required but not provided: 'SCHEMA'");
+    expect(result.bullets).toEqual([
+      "a .env file (python.envFile, read through the Python extension)",
+      "the terminal.integrated.env settings",
+      "the environment VS Code was started with",
+    ]);
+    expect(result.note).toBe(
+      "Set it in one of these, then try again. A variable you export in a terminal doesn't reach dbt until you restart VS Code.",
+    );
+    expect(result.actions.map((action) => action.id)).toEqual([
+      "openEnvVarDocs",
+      "tryAgain",
+    ]);
+  });
+
+  it("gives no other card the list", () => {
+    const result = card("Runtime Error\n  Could not find profile named 'x'");
+    expect(result.bullets).toBeUndefined();
+    expect(result.note).toBeUndefined();
+  });
+
+  it("says when Try again ended on the same error", () => {
+    const at = new Date(2026, 10, 30, 9, 5);
+    expect(
+      card("Env var required but not provided: 'SCHEMA'", {
+        checkedAgainAt: at,
+      }).checked,
+    ).toBe(checkedAgainLine(at));
+    // The time's format follows the host's locale.
+    expect(checkedAgainLine(at)).toMatch(
+      /^Checked again at \S.*: still the same error$/,
+    );
+    expect(card("Env var required but not provided: 'SCHEMA'").checked).toBe(
+      undefined,
+    );
+  });
+
   it("links the env var docs with UTM", () => {
     expect(ENV_VAR_DOCS_URL).toContain("utm_source=dbt-power-user");
     expect(ENV_VAR_DOCS_URL).toContain("utm_medium=extension");
@@ -240,6 +279,73 @@ describe("lineageCard", () => {
         args: { path: "packages.yml" },
       },
     ]);
+  });
+
+  describe("after a dbt deps that failed", () => {
+    const PACKAGES = `dbt found 1 package(s) specified in packages.yml, but only 0 package(s) installed in dbt_packages. Run "dbt deps" to install package dependencies.`;
+    const REASON =
+      "Runtime Error Error checking out spec='main' for repo https://***@github.com/org/pkg.git";
+    const endedAt = new Date(2026, 10, 30, 9, 5).getTime();
+    const time = new Date(endedAt).toLocaleTimeString([], {
+      hour: "numeric",
+      minute: "2-digit",
+    });
+
+    it("says the automatic dbt deps failed, and shows dbt's reason", () => {
+      const result = card(PACKAGES, {
+        depsFailure: { reason: REASON, endedAt, automatic: true },
+      });
+      expect(result.title).toBe(
+        "dbt deps failed and this project's packages aren't installed",
+      );
+      expect(result.detail).toBe(
+        `Power User ran dbt deps automatically at ${time}, and it failed with the error below. Fix that, then run dbt deps again.`,
+      );
+      expect(result.dbtMessage).toBe(REASON);
+      expect(result.variant).toBe("depsFailed");
+      expect(result.actions.map((action) => action.id)).toEqual([
+        "runDeps",
+        "openFile",
+      ]);
+    });
+
+    it("reads as one sentence in the window's setup toast", () => {
+      expect(
+        setupToastMessage(
+          card(PACKAGES, {
+            depsFailure: { reason: REASON, endedAt, automatic: true },
+          }),
+        ),
+      ).toBe(
+        "dbt Power User: dbt deps failed and this project's packages aren't installed, so lineage and other features can't load.",
+      );
+    });
+
+    it("says when a dbt deps asked for failed", () => {
+      expect(
+        card(PACKAGES, {
+          depsFailure: { reason: REASON, endedAt, automatic: false },
+        }).detail,
+      ).toBe(
+        `dbt deps failed at ${time} with the error below. Fix that, then run dbt deps again.`,
+      );
+    });
+
+    it("keeps today's card when no dbt deps failed", () => {
+      const result = card(PACKAGES);
+      expect(result.title).toBe("This project's packages aren't installed");
+      expect(result.dbtMessage).toContain("dbt found 1 package(s)");
+      expect(result.variant).toBe("notInstalled");
+    });
+
+    it("leaves other cards as they are", () => {
+      const result = card("Runtime Error\n  Could not find profile named 'x'", {
+        depsFailure: { reason: REASON, endedAt, automatic: true },
+      });
+      expect(result.kind).toBe("profile-not-found");
+      expect(result.variant).toBeUndefined();
+      expect(result.dbtMessage).not.toContain("checking out");
+    });
   });
 
   it("opens dependencies.yml when dbt says the packages are declared there", () => {

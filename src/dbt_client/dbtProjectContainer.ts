@@ -210,6 +210,10 @@ export class DBTProjectContainer implements Disposable {
     return this.context!.extensionUri;
   }
 
+  get secrets() {
+    return this.context!.secrets;
+  }
+
   get extensionVersion() {
     return this.context!.extension.packageJSON.version;
   }
