@@ -80,15 +80,32 @@ const PRODUCT_LINKS = [
     label: "Altimate MCP Server",
     url: "https://help.altimate.ai/datamates/",
   },
-  { label: "Snowflake", url: "https://altimate.ai/altimate-on-snowflake?utm_source=dbt-power-user&utm_medium=extension" },
+  {
+    label: "Snowflake",
+    url: "https://altimate.ai/altimate-on-snowflake?utm_source=dbt-power-user&utm_medium=extension",
+  },
   {
     label: "Databricks",
     url: "https://altimate.ai/use-cases/altimate-for-databricks?utm_source=dbt-power-user&utm_medium=extension",
   },
 ];
 
-const FULL_CHANGELOG_URL = "https://altimate.ai/changelog?utm_source=dbt-power-user&utm_medium=extension";
-const ALTIMATE_SITE_URL = "https://altimate.ai?utm_source=dbt-power-user&utm_medium=extension";
+// Launch banner shown above the feed. Replace (or set to null) when the
+// announcement is retired.
+const ANNOUNCEMENT = {
+  campaign: "datamods_launch",
+  label: "Just launched",
+  title: "datamods: Claude Code mods for dbt",
+  description:
+    "Plugins that trace lineage, check every model Claude edits, and hold costly warehouse scans while Claude works in your dbt project.",
+  cta: "Explore datamods",
+  url: "https://datamods.ai/?utm_source=dbt-power-user&utm_medium=extension&utm_campaign=datamods_launch&utm_content=whats_new_banner",
+};
+
+const FULL_CHANGELOG_URL =
+  "https://altimate.ai/changelog?utm_source=dbt-power-user&utm_medium=extension";
+const ALTIMATE_SITE_URL =
+  "https://altimate.ai?utm_source=dbt-power-user&utm_medium=extension";
 
 /**
  * Click handler for a link that opens outside the editor.
@@ -312,6 +329,13 @@ const WhatsNew = (): JSX.Element => {
     [trackWithVersion],
   );
 
+  const onAnnouncement = useCallback((): void => {
+    trackWithVersion(TelemetryEvents["WhatsNew/AnnouncementClicked"], {
+      campaign: ANNOUNCEMENT.campaign,
+    });
+    openUrl(ANNOUNCEMENT.url);
+  }, [trackWithVersion]);
+
   // `source` distinguishes the topbar link, the hero CTA, the footer link and
   // the error state — they all lead to the same place, so without it we can't
   // tell which one readers actually use.
@@ -418,7 +442,9 @@ const WhatsNew = (): JSX.Element => {
                 className={classes.asideLink}
                 href={link.url}
                 title={`Open ${link.url} in your browser`}
-                onClick={openExternal(() => onProductLink(link.label, link.url))}
+                onClick={openExternal(() =>
+                  onProductLink(link.label, link.url),
+                )}
               >
                 {link.label}
                 <ExternalArrowIcon className={classes.asideArrow} />
@@ -427,6 +453,27 @@ const WhatsNew = (): JSX.Element => {
           </nav>
         </aside>
       </header>
+
+      <a
+        className={classes.announcement}
+        href={ANNOUNCEMENT.url}
+        title={`Open ${ANNOUNCEMENT.url} in your browser`}
+        onClick={openExternal(onAnnouncement)}
+      >
+        <span className={classes.announcementLabel}>{ANNOUNCEMENT.label}</span>
+        <span className={classes.announcementBody}>
+          <strong className={classes.announcementTitle}>
+            {ANNOUNCEMENT.title}
+          </strong>
+          <span className={classes.announcementDesc}>
+            {ANNOUNCEMENT.description}
+          </span>
+        </span>
+        <span className={classes.announcementCta}>
+          {ANNOUNCEMENT.cta}
+          <ExternalArrowIcon />
+        </span>
+      </a>
 
       <div className={classes.toolbar}>
         <div

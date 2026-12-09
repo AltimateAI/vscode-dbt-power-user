@@ -98,6 +98,9 @@ export enum TelemetryEvents {
   // Cross-promo: the "Also from Altimate AI" aside exists to drive discovery.
   "WhatsNew/ProductLinkClicked" = "whats_new_product_link_clicked",
   "WhatsNew/SiteLinkClicked" = "whats_new_site_link_clicked",
+  // Launch banner above the feed; carries `campaign` so successive banners
+  // can be told apart.
+  "WhatsNew/AnnouncementClicked" = "whats_new_announcement_clicked",
   "QueryPanel/OptimizeWarehouseClick" = "QueryPanel/OptimizeWarehouseClick",
 }
 
