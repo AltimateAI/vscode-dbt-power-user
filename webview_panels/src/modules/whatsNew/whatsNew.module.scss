@@ -320,6 +320,89 @@
   margin-left: auto;
 }
 
+// ── Announcement banner ──────────────────────────────────────────────
+.announcement {
+  // Same content edges as the header and toolbar (container minus 24px gutters).
+  width: calc(100% - 48px);
+  max-width: calc(var(--container-max) - 48px);
+  margin: 40px auto 0;
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  padding: 16px 20px;
+  border: 1px solid var(--accent-primary);
+  border-radius: 10px;
+  background: var(--accent-primary-wash);
+  color: var(--text-primary);
+  text-decoration: none;
+  transition:
+    background 150ms var(--ease-out),
+    box-shadow 150ms var(--ease-out);
+
+  &:hover {
+    box-shadow: 0 8px 22px var(--accent-primary-glow);
+  }
+
+  &:hover .announcementCta svg {
+    transform: translate(2px, -2px);
+  }
+}
+
+.announcementLabel {
+  flex: none;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--accent-primary);
+  color: var(--bg-base);
+  font-family: var(--font-mono);
+  font-size: var(--fs-label);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.announcementBody {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.announcementTitle {
+  font-size: var(--fs-body);
+  font-weight: 700;
+}
+
+.announcementDesc {
+  font-size: var(--fs-ui);
+  color: var(--text-muted);
+}
+
+.announcementCta {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-ui);
+  font-weight: 700;
+  color: var(--accent-primary);
+
+  svg {
+    width: 1.1em;
+    height: 1.1em;
+    transition: transform 150ms var(--ease-out);
+  }
+}
+
+@media (max-width: 760px) {
+  .announcement {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+  }
+}
+
 // ── Toolbar: filter pills ────────────────────────────────────────────
 .toolbar {
   max-width: var(--container-max);
