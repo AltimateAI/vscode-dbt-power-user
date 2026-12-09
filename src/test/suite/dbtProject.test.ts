@@ -1636,6 +1636,37 @@ describe("DBTProject Test Suite", () => {
       await waitFor(() => second.run.finished);
     });
 
+    it("starts a command already waiting when showing the running one's progress fails", async () => {
+      let failProgress: (error: Error) => void = () => undefined;
+      withProgress.mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            failProgress = reject;
+          }),
+      );
+      const first = longCommand("orders+");
+      (dbtProject as any).queues.get("all").push({
+        command: first.command.execute,
+        statusMessage: "dbt run --select orders+",
+        focus: true,
+        showProgress: true,
+      });
+      const firstRun = (dbtProject as any).pickCommandToRun("all");
+
+      // Queued while the first is still running: it waits behind it.
+      const second = longCommand("customers");
+      queue(second.command);
+      expect(second.run.started).toBe(false);
+
+      failProgress(new Error("progress failed"));
+      await expect(firstRun).rejects.toThrow("progress failed");
+
+      await waitFor(() => second.run.shown);
+      expect(second.run.started).toBe(true);
+      pty!.close();
+      await waitFor(() => second.run.finished);
+    });
+
     it("opens a new terminal for the next command after it was closed", async () => {
       await tasksTerminal.show(true);
       const closed = jest.fn();

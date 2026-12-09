@@ -2609,10 +2609,11 @@ export class DBTProject implements Disposable {
         }
       } finally {
         this.runningCommands.delete(abortController);
-        // Even when showing the progress throws, the queue moves on.
+        // Even when showing the progress throws, the queue moves on to the
+        // commands already waiting in it.
         this.queueStates.set(queueName, false);
+        this.pickCommandToRun(queueName);
       }
-      this.pickCommandToRun(queueName);
     }
   }
 
