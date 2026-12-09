@@ -61,6 +61,10 @@ import {
   buildTestFailurePrompt,
 } from "../services/chatPromptBuilders";
 import { DiagnosticsOutputChannel } from "../services/diagnosticsOutputChannel";
+import {
+  DipprAppsCommands,
+  watchDipprConfigured,
+} from "../services/dipprAppsService";
 import { QueryManifestService } from "../services/queryManifestService";
 import {
   CommandFailedEvent,
@@ -86,6 +90,7 @@ import { BigQueryCostEstimate } from "./bigQueryCostEstimate";
 import { dbtSetupDiagnostics } from "./diagnosticsSetup";
 import { RunModel } from "./runModel";
 import { RunTest } from "./runTest";
+import { diagnosticsValue } from "./settingsRedaction";
 import { SqlToModel } from "./sqlToModel";
 import { ValidateSql } from "./validateSql";
 import { WalkthroughCommands } from "./walkthroughCommands";
@@ -122,9 +127,25 @@ export class VSCodeCommands implements Disposable {
     private telemetry: TelemetryService,
     private whatsNewPanel: WhatsNewPanel,
   ) {
+    const dipprApps = new DipprAppsCommands(
+      () => this.dbtProjectContainer.secrets,
+    );
     this.disposables.push(
       this.cteProfilerService,
       this.cteProfilerDecorationProvider,
+      watchDipprConfigured(),
+      commands.registerCommand("dbtPowerUser.connectDipprApp", () =>
+        dipprApps.connectApp(),
+      ),
+      commands.registerCommand("dbtPowerUser.disconnectDipprApp", () =>
+        dipprApps.disconnectApp(),
+      ),
+      commands.registerCommand("dbtPowerUser.signInToDippr", () =>
+        dipprApps.signIn(),
+      ),
+      commands.registerCommand("dbtPowerUser.signOutOfDippr", () =>
+        dipprApps.signOut(),
+      ),
       commands.registerCommand(
         "dbtPowerUser.checkIfDbtIsInstalled",
         async () => {
@@ -808,12 +829,13 @@ export class VSCodeCommands implements Disposable {
               "* Please remove any sensitive information before sending it to us",
             ],
             settingKeys.map((key) => {
-              const value = workspace.getConfiguration("dbt").get(key);
+              const raw = workspace.getConfiguration("dbt").get(key);
+              const value = diagnosticsValue(key, raw);
               let overridenText = "";
-              if (!deepEqual(value, defaultValue[key])) {
-                if (deepEqual(value, workspaceValue[key])) {
+              if (!deepEqual(raw, defaultValue[key])) {
+                if (deepEqual(raw, workspaceValue[key])) {
                   overridenText = `${key} is overridden in workspace settings`;
-                } else if (deepEqual(value, globalValue[key])) {
+                } else if (deepEqual(raw, globalValue[key])) {
                   overridenText = `${key} is overridden in user settings`;
                 }
               }
@@ -846,7 +868,10 @@ export class VSCodeCommands implements Disposable {
                   "* Please remove any sensitive information before sending it to us",
                 ],
                 folderKeys.map(
-                  (key) => `${key}=${JSON.stringify(folderValue[key])}`,
+                  (key) =>
+                    `${key}=${JSON.stringify(
+                      diagnosticsValue(key, folderValue[key]),
+                    )}`,
                 ),
               );
               this.diagnosticsOutputChannel.logNewLine();
