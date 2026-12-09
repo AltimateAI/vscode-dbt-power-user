@@ -94,11 +94,11 @@ const PRODUCT_LINKS = [
 // it, remove this constant and the banner markup.
 const ANNOUNCEMENT = {
   campaign: "datamods_launch",
-  label: "Just launched",
-  title: "datamods: Claude Code mods for dbt",
+  label: "New",
+  title: "Data Mods for Claude Code",
   description:
-    "Plugins that trace lineage, check every model Claude edits, and hold costly warehouse scans while Claude works in your dbt project.",
-  cta: "Explore datamods",
+    "Mods add live panes right inside Claude Code: a lineage view that follows the model Claude is editing, query results shown as a table, and a list of every dbt run. They also catch broken models and costly BigQuery scans before they ship.",
+  cta: "Browse all 14 at datamods.ai",
   url: "https://datamods.ai/?utm_source=dbt-power-user&utm_medium=extension&utm_campaign=datamods_launch&utm_content=whats_new_banner",
 };
 
