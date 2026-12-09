@@ -86,6 +86,18 @@
             "displayName": "Altimate AI API Key",
             "markdownDescription": "Needed for features that require backend support. Sign up for a free Altimate AI account [here](https://app.myaltimate.com/register). API Key can be copied from Altimate AI UI (navigate to Settings->API Key)"
           },
+          "dbt.dipprMcpUrl": {
+            "type": "string",
+            "scope": "application",
+            "default": "",
+            "markdownDescription": "Your Dippr workspace's MCP server URL. Set by Connect to Dippr; used to connect your apps (**Power User for dbt: Connect an app**)."
+          },
+          "dbt.dipprApiKey": {
+            "type": "string",
+            "scope": "application",
+            "default": "",
+            "markdownDescription": "Your personal Dippr API key. Set by Connect to Dippr. Dippr does not let an API key connect or disconnect your apps: run **Power User for dbt: Sign in to Dippr** for that."
+          },
           "dbt.altimateUrl": {
             "scope": "window",
             "type": "string",
@@ -464,6 +476,26 @@
       {
         "command": "dbtPowerUser.showWhatsNew",
         "title": "Show What's New",
+        "category": "Power User for dbt"
+      },
+      {
+        "command": "dbtPowerUser.connectDipprApp",
+        "title": "Connect an app",
+        "category": "Power User for dbt"
+      },
+      {
+        "command": "dbtPowerUser.disconnectDipprApp",
+        "title": "Disconnect an app",
+        "category": "Power User for dbt"
+      },
+      {
+        "command": "dbtPowerUser.signInToDippr",
+        "title": "Sign in to Dippr",
+        "category": "Power User for dbt"
+      },
+      {
+        "command": "dbtPowerUser.signOutOfDippr",
+        "title": "Sign out of Dippr",
         "category": "Power User for dbt"
       },
       {
@@ -883,6 +915,24 @@
       }
     ],
     "menus": {
+      "commandPalette": [
+        {
+          "command": "dbtPowerUser.connectDipprApp",
+          "when": "config.dbt.dipprMcpUrl || dbtPowerUser.dipprConfigured"
+        },
+        {
+          "command": "dbtPowerUser.disconnectDipprApp",
+          "when": "config.dbt.dipprMcpUrl || dbtPowerUser.dipprConfigured"
+        },
+        {
+          "command": "dbtPowerUser.signInToDippr",
+          "when": "config.dbt.dipprMcpUrl || dbtPowerUser.dipprConfigured"
+        },
+        {
+          "command": "dbtPowerUser.signOutOfDippr",
+          "when": "config.dbt.dipprMcpUrl || dbtPowerUser.dipprConfigured"
+        }
+      ],
       "file/newFile": [
         {
           "command": "dbtPowerUser.createSqlFile"
