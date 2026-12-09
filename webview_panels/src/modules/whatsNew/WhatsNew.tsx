@@ -90,8 +90,8 @@ const PRODUCT_LINKS = [
   },
 ];
 
-// Launch banner shown above the feed. Replace (or set to null) when the
-// announcement is retired.
+// Launch banner shown above the feed. Edit this for the next launch; to retire
+// it, remove this constant and the banner markup.
 const ANNOUNCEMENT = {
   campaign: "datamods_launch",
   label: "Just launched",
