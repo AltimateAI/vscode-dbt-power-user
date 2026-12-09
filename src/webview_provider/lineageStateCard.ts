@@ -17,6 +17,7 @@ export type LineageCardKind =
   | "packages"
   | "bridge-stopped"
   | "cloud-busy"
+  | "model-not-parsed"
   | "other";
 
 export type LineageCardActionId =
@@ -52,6 +53,13 @@ export interface LineageCard {
   // A problem with the setup, not the project: links the Get Started page, and
   // gets the one toast of the window.
   setup: boolean;
+  // Which packages card it is, for telemetry; the webview doesn't read it.
+  variant?: "depsFailed" | "notInstalled";
+  // A list after the detail, and a line after the list.
+  bullets?: string[];
+  note?: string;
+  // Set when the last Try again ended on this same error.
+  checked?: string;
 }
 
 export interface LineageCardInput {
@@ -64,6 +72,10 @@ export interface LineageCardInput {
   profilesPath?: string;
   // The re-parse command is registered.
   canReparse: boolean;
+  // How the last dbt deps Power User ran for the project failed, if it did.
+  depsFailure?: { reason: string; endedAt: number; automatic: boolean };
+  // When the last Try again ended, if it ended on this same error.
+  checkedAgainAt?: Date;
 }
 
 export const ENV_VAR_DOCS_URL =
@@ -138,6 +150,13 @@ const PACKAGES_FILE = /specified in (packages|dependencies)\.yml/i;
 const PACKAGE_COUNTS =
   /(?:found|expects) (\d+) package\(s\) (?:based on packages )?specified in (?:packages|dependencies)\.yml, but (?:found )?only (\d+) package\(s\) installed/i;
 const NO_PROFILE = /no profile was specified/i;
+// Where the extension reads the variables it passes dbt
+// (PythonEnvironment's getEnvVars).
+const ENV_VAR_SOURCES = [
+  "a .env file (python.envFile, read through the Python extension)",
+  "the terminal.integrated.env settings",
+  "the environment VS Code was started with",
+];
 // Unlike a file dbt names in an error, this one has a space in its name.
 const FILE_WITH_SPACE = /\(([^()]+ [^()]*\.(?:sql|py|yml|yaml|csv))\)/;
 
@@ -177,6 +196,9 @@ export function lineageCard(input: LineageCardInput): LineageCard {
       ? [...actions, { id: "tryAgain", label: "Try again" }]
       : actions,
     setup: SETUP_KINDS.has(kind),
+    ...(input.checkedAgainAt && {
+      checked: checkedAgainLine(input.checkedAgainAt),
+    }),
   });
 
   switch (kind) {
@@ -258,11 +280,15 @@ export function lineageCard(input: LineageCardInput): LineageCard {
       const reader = name.startsWith("DBT_ENV_SECRET")
         ? "Your profile reads it"
         : "Your project reads it";
-      return copy(
-        `The environment variable ${name} isn't set`,
-        `${reader} with env_var(). Set it where VS Code can see it, then try again.`,
-        [{ id: "openEnvVarDocs", label: "How to set it" }],
-      );
+      return {
+        ...copy(
+          `The environment variable ${name} isn't set`,
+          `${reader} with env_var(). Power User passes dbt the variables set in:`,
+          [{ id: "openEnvVarDocs", label: "How to set it" }],
+        ),
+        bullets: ENV_VAR_SOURCES,
+        note: "Set it in one of these, then try again. A variable you export in a terminal doesn't reach dbt until you restart VS Code.",
+      };
     }
     case "packages": {
       const counts = PACKAGE_COUNTS.exec(error.message);
@@ -270,14 +296,29 @@ export function lineageCard(input: LineageCardInput): LineageCard {
       const file = `${declared ?? "packages"}.yml`;
       const listed = counts && Number(counts[1]);
       const installed = counts && Number(counts[2]);
+      const failed = input.depsFailure;
+      const at = failed && timeOfDay(failed.endedAt);
+      let detail: string;
+      if (failed) {
+        detail = failed.automatic
+          ? `Power User ran dbt deps automatically at ${at}, and it failed with the error below. Fix that, then run dbt deps again.`
+          : `dbt deps failed at ${at} with the error below. Fix that, then run dbt deps again.`;
+      } else {
+        detail = counts
+          ? `${file} lists ${listed} ${listed === 1 ? "package" : "packages"} and ${installed} ${installed === 1 ? "is" : "are"} installed.`
+          : `Run dbt deps to install what ${file} lists.`;
+      }
       return {
         ...copy(
-          "This project's packages aren't installed",
-          counts
-            ? `${file} lists ${listed} ${listed === 1 ? "package" : "packages"} and ${installed} ${installed === 1 ? "is" : "are"} installed.`
-            : `Run dbt deps to install what ${file} lists.`,
+          failed
+            ? "dbt deps failed and this project's packages aren't installed"
+            : "This project's packages aren't installed",
+          detail,
           [],
         ),
+        // After a failed dbt deps, its reason in place of the parse's count.
+        ...(failed && { dbtMessage: failed.reason }),
+        variant: failed ? "depsFailed" : "notInstalled",
         // Installing packages re-checks the project, so there's no Try again.
         actions: [
           { id: "runDeps", label: "Run dbt deps" },
@@ -308,6 +349,24 @@ export function lineageCard(input: LineageCardInput): LineageCard {
         [SHOW_PROBLEMS, SHOW_OUTPUT],
       );
   }
+}
+
+// A time of day in the user's locale, hours and minutes.
+function timeOfDay(ms: number): string {
+  return new Date(ms).toLocaleTimeString([], {
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+// The line a card gets when Try again ended on the same error, with the time in
+// the user's locale.
+export function checkedAgainLine(at: Date): string {
+  const time = at.toLocaleTimeString([], {
+    hour: "numeric",
+    minute: "2-digit",
+  });
+  return `Checked again at ${time}: still the same error`;
 }
 
 // dbt not found has its own toast already (dbt_client's "Please ensure dbt core

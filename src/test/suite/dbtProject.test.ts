@@ -19,6 +19,8 @@ import {
 } from "@jest/globals";
 import childProcess from "child_process";
 import { EventEmitter } from "events";
+import * as fs from "fs";
+import * as os from "os";
 import * as path from "path";
 import * as vscode from "vscode";
 import { AltimateRequest } from "../../altimate";
@@ -176,6 +178,7 @@ describe("DBTProject Test Suite", () => {
       sendTelemetryEvent: jest.fn(),
       sendTelemetryError: jest.fn(),
       setTelemetryCustomAttribute: jest.fn(),
+      getTelemetryCustomAttribute: jest.fn(),
       deleteTelemetryCustomAttribute: jest.fn(),
       startTelemetryEvent: jest.fn(),
       endTelemetryEvent: jest.fn(),
@@ -706,6 +709,67 @@ describe("DBTProject Test Suite", () => {
     });
   });
 
+  describe("a change of Python interpreter", () => {
+    const folder = path.resolve(path.sep, "ws", "proj_b");
+    const projectRoot = path.join(folder, "transform");
+
+    async function projectListening() {
+      dbtProject = new DBTProject(
+        mockPythonEnvironment,
+        dbtProjectLogFactory as any,
+        mockCommandFactory,
+        mockTerminal,
+        mockSharedStateService,
+        mockTelemetry,
+        mockExecutionInfrastructure,
+        jest.fn().mockReturnValue(mockProjectIntegration) as any,
+        mockAltimate,
+        mockValidationProvider,
+        mockAltimateAuthService,
+        mockRunHistoryService,
+        vscode.Uri.file(projectRoot),
+        {},
+        mockManifestChangedEmitter,
+      );
+      // The project listens once the environment has initialized.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const initialize = jest
+        .spyOn(dbtProject, "initialize")
+        .mockResolvedValue(undefined);
+      const listener = (
+        mockPythonEnvironment.onPythonEnvironmentChanged as unknown as jest.Mock
+      ).mock.calls[0][0] as (folder?: vscode.Uri) => void;
+      return { initialize, change: listener };
+    }
+
+    it("for the project's own workspace folder re-initializes it", async () => {
+      const { initialize, change } = await projectListening();
+      change(vscode.Uri.file(folder));
+      expect(initialize).toHaveBeenCalledTimes(1);
+    });
+
+    it("for another workspace folder leaves it running", async () => {
+      const { initialize, change } = await projectListening();
+      change(vscode.Uri.file(path.resolve(path.sep, "ws", "proj_a")));
+      change(vscode.Uri.file(`${folder}2`));
+      expect(initialize).not.toHaveBeenCalled();
+    });
+
+    it("for no particular folder re-initializes it, as before", async () => {
+      const { initialize, change } = await projectListening();
+      change(undefined);
+      expect(initialize).toHaveBeenCalledTimes(1);
+    });
+
+    it("is read for the project's own folder", async () => {
+      const getPythonPath = jest.fn((_root: string) => "/venvs/b/bin/python");
+      Object.assign(mockPythonEnvironment, { getPythonPath });
+      await projectListening();
+      expect(dbtProject.getPythonPath()).toBe("/venvs/b/bin/python");
+      expect(getPythonPath).toHaveBeenCalledWith(projectRoot);
+    });
+  });
+
   describe("Event Handling", () => {
     beforeEach(() => {
       const projectUri = vscode.Uri.file("/test/project");
@@ -784,6 +848,27 @@ describe("DBTProject Test Suite", () => {
             ...parsedManifest,
           }),
         ],
+      });
+    });
+
+    it("passes a partial manifest's parse errors on with the manifest", () => {
+      const partial = {
+        errors: [
+          {
+            filePath: "/ws/models/customers.sql",
+            message:
+              "[error] [DependencyNotFound (dbt1048)]: Ref 'x' not found",
+          },
+        ],
+      };
+      const onCall = mockProjectIntegration.on.mock.calls.find(
+        (call: any) =>
+          call[0] === DBTProjectIntegrationAdapterEvents.MANIFEST_PARSED,
+      );
+      onCall![1]({ nodeMetaMap: {}, partial } as unknown as ParsedManifest);
+
+      expect(mockManifestChangedEmitter.fire).toHaveBeenCalledWith({
+        added: [expect.objectContaining({ partialManifest: partial })],
       });
     });
 
@@ -1446,6 +1531,92 @@ describe("DBTProject Test Suite", () => {
     });
   });
 
+  describe("dbtLoomConfigured telemetry in dbt Fusion mode", () => {
+    let attributes: Record<string, string>;
+    let sandbox: string;
+    const configuredPath = process.env.DBT_LOOM_CONFIG_PATH;
+
+    /** A project folder, with `dbt_loom.config.yml` holding `loomConfig` when given. */
+    const projectWith = (name: string, loomConfig?: string) => {
+      const root = path.join(sandbox, name);
+      fs.mkdirSync(root, { recursive: true });
+      if (loomConfig !== undefined) {
+        fs.writeFileSync(path.join(root, "dbt_loom.config.yml"), loomConfig);
+      }
+      return root;
+    };
+    const UPSTREAM = "manifests:\n  - name: upstream\n    type: file\n";
+
+    const constructAt = (root: string) =>
+      new DBTProject(
+        mockPythonEnvironment,
+        dbtProjectLogFactory as any,
+        mockCommandFactory,
+        mockTerminal,
+        mockSharedStateService,
+        mockTelemetry,
+        mockExecutionInfrastructure,
+        jest.fn().mockReturnValue(mockProjectIntegration) as any,
+        mockAltimate,
+        mockValidationProvider,
+        mockAltimateAuthService,
+        mockRunHistoryService,
+        vscode.Uri.file(root),
+        {},
+        mockManifestChangedEmitter,
+      );
+
+    beforeEach(() => {
+      delete process.env.DBT_LOOM_CONFIG_PATH;
+      sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "pu-dbt-loom-"));
+      attributes = {};
+      mockTelemetry.setTelemetryCustomAttribute.mockImplementation(
+        (key: string, value: string) => {
+          attributes[key] = value;
+        },
+      );
+      mockTelemetry.getTelemetryCustomAttribute.mockImplementation(
+        (key: string) => attributes[key],
+      );
+      setEffectiveDbtIntegrationMode("fusion");
+    });
+
+    afterEach(() => {
+      setEffectiveDbtIntegrationMode(undefined);
+      fs.rmSync(sandbox, { recursive: true, force: true });
+      if (configuredPath !== undefined) {
+        process.env.DBT_LOOM_CONFIG_PATH = configuredPath;
+      }
+    });
+
+    it("stamps true for a project whose dbt-loom config names an upstream project", () => {
+      dbtProject = constructAt(projectWith("loom", UPSTREAM));
+      expect(attributes.dbtLoomConfigured).toBe("true");
+    });
+
+    it.each<[string, string | undefined]>([
+      ["no config", undefined],
+      ["no upstream project", "manifests: []\n"],
+      ["entries without a name", "manifests:\n  - type: file\n"],
+      ["a config that doesn't parse", "manifests: [\n"],
+    ])("stamps false for a project with %s", (_, config) => {
+      dbtProject = constructAt(projectWith("plain", config));
+      expect(attributes.dbtLoomConfigured).toBe("false");
+    });
+
+    it("keeps true once any project in the window has a dbt-loom config", () => {
+      constructAt(projectWith("loom", UPSTREAM));
+      dbtProject = constructAt(projectWith("plain"));
+      expect(attributes.dbtLoomConfigured).toBe("true");
+    });
+
+    it("doesn't stamp it outside dbt Fusion mode", () => {
+      setEffectiveDbtIntegrationMode("corecommand");
+      dbtProject = constructAt(projectWith("loom", UPSTREAM));
+      expect(attributes.dbtLoomConfigured).toBeUndefined();
+    });
+  });
+
   describe('Kill Terminal on "Tasks - dbt"', () => {
     // The pty Power User gives VS Code: VS Code calls `close` when the user
     // closes the terminal (Kill Terminal).
@@ -1991,6 +2162,148 @@ describe("DBTProject Test Suite", () => {
       });
     });
 
+    describe("dbtParser", () => {
+      afterEach(() => {
+        delete mockProjectIntegration.getParserStatus;
+      });
+
+      it.each([
+        [{ parser: "v2", v2Requested: true, v2Failed: false }, "v2"],
+        [
+          {
+            parser: "v2",
+            v2Requested: true,
+            v2Failed: true,
+            v2ErrorCodes: "dbt1005",
+          },
+          "v2",
+        ],
+        [{ parser: "v1", v2Requested: false, v2Failed: false }, "v1"],
+        [
+          {
+            parser: "v1",
+            v2Requested: true,
+            v2Unsupported:
+              "dbt-core 1.11.15 has no v2 parser (it arrived in dbt-core 1.12)",
+            v2Failed: false,
+          },
+          "v2_unsupported",
+        ],
+      ])(
+        "stamps the parser dbt-integration reports after a rebuild: %o",
+        (status, label) => {
+          useMode("core");
+          mockProjectIntegration.getParserStatus = jest.fn(() => status);
+          dbtProject = construct();
+
+          emit(
+            DBTProjectIntegrationAdapterEvents.REBUILD_MANIFEST_STATUS_CHANGE,
+            { inProgress: false },
+          );
+
+          expect(stamped()).toMatchObject({
+            dbtParser: label,
+            dbtVersion: "1.12.6",
+            dbtAdapter: "snowflake",
+          });
+        },
+      );
+
+      it("doesn't stamp while a rebuild is still running", () => {
+        useMode("core");
+        mockProjectIntegration.getParserStatus = jest.fn(() => ({
+          parser: "v2",
+          v2Requested: true,
+          v2Failed: false,
+        }));
+        dbtProject = construct();
+
+        emit(
+          DBTProjectIntegrationAdapterEvents.REBUILD_MANIFEST_STATUS_CHANGE,
+          { inProgress: true },
+        );
+
+        expect(stamped()).not.toHaveProperty("dbtParser");
+      });
+
+      it("stamps fusion for a Fusion project", () => {
+        useMode("fusion");
+        mockProjectIntegration.getVersion = jest.fn(() => [2, 0, 9]);
+        mockProjectIntegration.getParserStatus = jest.fn(() => ({
+          parser: "fusion",
+          v2Requested: false,
+          v2Failed: false,
+        }));
+        dbtProject = construct();
+
+        emit(DBTProjectIntegrationAdapterEvents.PROJECT_CONFIG_CHANGED);
+
+        expect(stamped()).toMatchObject({ dbtParser: "fusion" });
+      });
+
+      it.each([
+        ["core", "unknown"],
+        ["fusion", "fusion"],
+      ])(
+        "stamps by the mode when dbt-integration can't report the parser (%s)",
+        (mode, label) => {
+          useMode(mode);
+          dbtProject = construct();
+
+          emit(DBTProjectIntegrationAdapterEvents.MANIFEST_PARSED, {});
+
+          expect(stamped()).toMatchObject({ dbtParser: label });
+        },
+      );
+
+      it.each([["core"], ["fusion"]])(
+        "stamps unknown when reading the parser throws (%s)",
+        (mode) => {
+          useMode(mode);
+          mockProjectIntegration.getParserStatus = jest.fn(() => {
+            throw new Error("bridge not ready");
+          });
+          dbtProject = construct();
+
+          emit(DBTProjectIntegrationAdapterEvents.PROJECT_CONFIG_CHANGED);
+
+          expect(stamped()).toMatchObject({
+            dbtParser: "unknown",
+            dbtVersion: "1.12.6",
+            dbtAdapter: "snowflake",
+          });
+        },
+      );
+
+      it.each([
+        ["core", { parser: "v3" }],
+        ["fusion", { parser: "v3" }],
+        ["fusion", "v2"],
+        ["fusion", {}],
+      ])(
+        "stamps unknown for a status it can't read (%s, %o)",
+        (mode, status) => {
+          useMode(mode);
+          mockProjectIntegration.getParserStatus = jest.fn(() => status);
+          dbtProject = construct();
+
+          emit(DBTProjectIntegrationAdapterEvents.PROJECT_CONFIG_CHANGED);
+
+          expect(stamped()).toMatchObject({ dbtParser: "unknown" });
+        },
+      );
+
+      it("stamps fusion in fusion mode while no parse has reported a status", () => {
+        useMode("fusion");
+        mockProjectIntegration.getParserStatus = jest.fn(() => undefined);
+        dbtProject = construct();
+
+        emit(DBTProjectIntegrationAdapterEvents.PROJECT_CONFIG_CHANGED);
+
+        expect(stamped()).toMatchObject({ dbtParser: "fusion" });
+      });
+    });
+
     it("does not let a telemetry failure stop a parse from being delivered", () => {
       useMode("core");
       dbtProject = construct();
@@ -2004,5 +2317,369 @@ describe("DBTProject Test Suite", () => {
       ).not.toThrow();
       expect(mockManifestChangedEmitter.fire).toHaveBeenCalled();
     });
+  });
+
+  describe("project check and error phase", () => {
+    const PROFILE =
+      "dbt configuration is invalid : Runtime Error Could not find profile named 'analytics'";
+    const MISSING_REF =
+      "There is a problem in your dbt project. Compilation failed: Model 'orders' depends on a node named 'stg_orderz' which was not found";
+    let checkFailed: boolean;
+    let projectConfigDiagnostics: object[];
+    let rebuildManifestDiagnostics: object[];
+
+    const construct = () =>
+      new DBTProject(
+        mockPythonEnvironment,
+        dbtProjectLogFactory as any,
+        mockCommandFactory,
+        mockTerminal,
+        mockSharedStateService,
+        mockTelemetry,
+        mockExecutionInfrastructure,
+        jest.fn().mockReturnValue(mockProjectIntegration) as any,
+        mockAltimate,
+        mockValidationProvider,
+        mockAltimateAuthService,
+        mockRunHistoryService,
+        vscode.Uri.file("/test/project"),
+        {},
+        mockManifestChangedEmitter,
+      );
+
+    const emit = (event: string, ...args: unknown[]) => {
+      const onCall = mockProjectIntegration.on.mock.calls.find(
+        (call: any) => call[0] === event,
+      );
+      onCall![1](...args);
+    };
+    const error = (message: string, category: string) => ({
+      filePath: "/test/project/dbt_project.yml",
+      message,
+      severity: "error",
+      source: "dbt-project",
+      category,
+    });
+    // The adapter announces a check's outcome as a diagnostics change.
+    const failCheck = (message?: string) => {
+      checkFailed = true;
+      projectConfigDiagnostics = message
+        ? [error(message, "project-config")]
+        : [];
+      emit(DBTProjectIntegrationAdapterEvents.DIAGNOSTICS_CHANGED);
+    };
+    const passCheck = () => {
+      checkFailed = false;
+      projectConfigDiagnostics = [];
+      emit(DBTProjectIntegrationAdapterEvents.DIAGNOSTICS_CHANGED);
+    };
+    const parse = (stale?: object) =>
+      emit(DBTProjectIntegrationAdapterEvents.MANIFEST_PARSED, { stale });
+    const passed = () =>
+      mockTelemetry.sendTelemetryEvent.mock.calls.filter(
+        (call) => call[0] === "projectCheckPassed",
+      );
+
+    beforeEach(() => {
+      checkFailed = false;
+      projectConfigDiagnostics = [];
+      rebuildManifestDiagnostics = [];
+      mockProjectIntegration.getDiagnostics = jest.fn(() => ({
+        pythonBridgeDiagnostics: [],
+        rebuildManifestDiagnostics,
+        projectConfigDiagnostics,
+      }));
+      mockProjectIntegration.isProjectCheckFailed = jest.fn(() => checkFailed);
+      mockProjectIntegration.getCloudVariantInfo = jest.fn(() => null);
+      mockProjectIntegration.getAdapterType = jest.fn(() => "snowflake");
+      mockProjectIntegration.getVersion = jest.fn(() => [1, 10, 0]);
+    });
+
+    describe("getErrorPhase", () => {
+      it("is startup until the project loads, and recheck after", () => {
+        dbtProject = construct();
+        expect(dbtProject.getErrorPhase()).toBe("startup");
+
+        parse();
+
+        expect(dbtProject.getErrorPhase()).toBe("recheck");
+        failCheck(PROFILE);
+        expect(dbtProject.getErrorPhase()).toBe("recheck");
+      });
+
+      it("stays startup for a manifest read from disk, even where nothing says the check failed", () => {
+        // An older dbt-integration, and a failure that left no diagnostic.
+        delete mockProjectIntegration.isProjectCheckFailed;
+        dbtProject = construct();
+        parse({ manifestPath: "/test/project/target/manifest.json" });
+
+        expect(dbtProject.getErrorPhase()).toBe("startup");
+      });
+
+      it("stays startup for a manifest parsed while the check fails", () => {
+        dbtProject = construct();
+        failCheck();
+        parse();
+
+        expect(dbtProject.getErrorPhase()).toBe("startup");
+      });
+
+      it("stays startup for a manifest parsed beside a parse error", () => {
+        dbtProject = construct();
+        rebuildManifestDiagnostics = [error(MISSING_REF, "manifest-rebuild")];
+        parse();
+
+        expect(dbtProject.getErrorPhase()).toBe("startup");
+      });
+    });
+
+    describe("projectCheckPassed", () => {
+      it("is sent once when a check that failed at startup passes", () => {
+        dbtProject = construct();
+        failCheck(PROFILE);
+        emit(DBTProjectIntegrationAdapterEvents.PROJECT_CONFIG_CHANGED);
+        expect(passed()).toHaveLength(0);
+
+        passCheck();
+        emit(DBTProjectIntegrationAdapterEvents.PROJECT_CONFIG_CHANGED);
+        passCheck();
+
+        expect(passed()).toEqual([
+          [
+            "projectCheckPassed",
+            {
+              errorPhase: "startup",
+              errorKind: "profile",
+              diagnosticCategory: "project-config",
+            },
+            { msSinceCheckFailed: expect.any(Number) },
+          ],
+        ]);
+      });
+
+      it("isn't sent for a check that never failed", () => {
+        dbtProject = construct();
+        emit(DBTProjectIntegrationAdapterEvents.PROJECT_CONFIG_CHANGED);
+        passCheck();
+        parse();
+
+        expect(passed()).toHaveLength(0);
+      });
+
+      it("names a check that fails after the project loaded a recheck", () => {
+        dbtProject = construct();
+        parse();
+        failCheck(PROFILE);
+        passCheck();
+
+        expect(passed()[0][1]).toMatchObject({ errorPhase: "recheck" });
+      });
+
+      it("follows a check that fails without a diagnostic, after the config refresh", () => {
+        dbtProject = construct();
+        checkFailed = true;
+        emit(DBTProjectIntegrationAdapterEvents.PROJECT_CONFIG_CHANGED);
+        checkFailed = false;
+        emit(DBTProjectIntegrationAdapterEvents.PROJECT_CONFIG_CHANGED);
+
+        expect(passed()).toHaveLength(1);
+        expect(passed()[0][1]).toEqual({
+          errorPhase: "startup",
+          errorKind: "unknown",
+          diagnosticCategory: "unknown",
+        });
+      });
+
+      it("takes the check's own error over an older parse error", () => {
+        dbtProject = construct();
+        rebuildManifestDiagnostics = [error(MISSING_REF, "manifest-rebuild")];
+        failCheck(PROFILE);
+        passCheck();
+
+        expect(passed()[0][1]).toMatchObject({
+          errorKind: "profile",
+          diagnosticCategory: "project-config",
+        });
+      });
+
+      it("reads the project-config diagnostics with an older dbt-integration", () => {
+        delete mockProjectIntegration.isProjectCheckFailed;
+        dbtProject = construct();
+        projectConfigDiagnostics = [error(PROFILE, "project-config")];
+        emit(DBTProjectIntegrationAdapterEvents.DIAGNOSTICS_CHANGED);
+        projectConfigDiagnostics = [];
+        emit(DBTProjectIntegrationAdapterEvents.DIAGNOSTICS_CHANGED);
+
+        expect(passed()).toHaveLength(1);
+        expect(passed()[0][1]).toMatchObject({ errorKind: "profile" });
+      });
+    });
+  });
+
+  describe("checking again after a change outside the project", () => {
+    let checkFailed: boolean;
+    let rebuildManifestDiagnostics: object[];
+    let envChanged: ((folder?: vscode.Uri) => void) | undefined;
+    let shellExecutionEnded: ((event: any) => void) | undefined;
+
+    const construct = () =>
+      new DBTProject(
+        mockPythonEnvironment,
+        dbtProjectLogFactory as any,
+        mockCommandFactory,
+        mockTerminal,
+        mockSharedStateService,
+        mockTelemetry,
+        mockExecutionInfrastructure,
+        jest.fn().mockReturnValue(mockProjectIntegration) as any,
+        mockAltimate,
+        mockValidationProvider,
+        mockAltimateAuthService,
+        mockRunHistoryService,
+        vscode.Uri.file("/test/workspace/project"),
+        {},
+        mockManifestChangedEmitter,
+      );
+    // The listeners subscribe once the Python environment is initialized.
+    const started = async () => {
+      dbtProject = construct();
+      await new Promise((resolve) => setImmediate(resolve));
+    };
+    const ended = (commandLine: string, exitCode: number | undefined) =>
+      shellExecutionEnded!({
+        exitCode,
+        execution: { commandLine: { value: commandLine } },
+      });
+    const requested = () =>
+      mockTelemetry.sendTelemetryEvent.mock.calls
+        .filter((call) => call[0] === "projectRecheckRequested")
+        .map((call) => (call[1] as { trigger: string }).trigger);
+
+    beforeEach(() => {
+      checkFailed = true;
+      rebuildManifestDiagnostics = [];
+      envChanged = undefined;
+      shellExecutionEnded = undefined;
+      mockProjectIntegration.isProjectCheckFailed = jest.fn(() => checkFailed);
+      mockProjectIntegration.getDiagnostics = jest.fn(() => ({
+        pythonBridgeDiagnostics: [],
+        rebuildManifestDiagnostics,
+        projectConfigDiagnostics: [],
+      }));
+      mockProjectIntegration.reparseProject = jest.fn(() => Promise.resolve());
+      (mockPythonEnvironment as any).onEnvironmentVariablesChanged = jest.fn(
+        (listener: (folder?: vscode.Uri) => void) => {
+          envChanged = listener;
+          return { dispose: jest.fn() };
+        },
+      );
+      (vscode.window as any).onDidEndTerminalShellExecution = jest.fn(
+        (listener: (event: any) => void) => {
+          shellExecutionEnded = listener;
+          return { dispose: jest.fn() };
+        },
+      );
+    });
+
+    afterEach(() => {
+      delete (vscode.window as any).onDidEndTerminalShellExecution;
+    });
+
+    it("re-parses a project whose check failed when the environment variables change", async () => {
+      await started();
+      envChanged!(undefined);
+
+      expect(mockProjectIntegration.reparseProject).toHaveBeenCalledTimes(1);
+      expect(requested()).toEqual(["envChange"]);
+    });
+
+    it("re-parses for a .env change in the project's own workspace folder only", async () => {
+      await started();
+      envChanged!(vscode.Uri.file("/elsewhere"));
+      expect(mockProjectIntegration.reparseProject).not.toHaveBeenCalled();
+
+      envChanged!(vscode.Uri.file("/test/workspace"));
+      expect(mockProjectIntegration.reparseProject).toHaveBeenCalledTimes(1);
+    });
+
+    it("re-parses a project showing a parse error, too", async () => {
+      checkFailed = false;
+      rebuildManifestDiagnostics = [
+        {
+          message: "Env var required but not provided: 'DBT_SCHEMA'",
+          severity: "error",
+          category: "manifest-rebuild",
+        },
+      ];
+      await started();
+      envChanged!(undefined);
+
+      expect(mockProjectIntegration.reparseProject).toHaveBeenCalledTimes(1);
+    });
+
+    it("leaves a healthy project alone", async () => {
+      checkFailed = false;
+      await started();
+      envChanged!(undefined);
+      ended("pip install dbt-core", 0);
+
+      expect(mockProjectIntegration.reparseProject).not.toHaveBeenCalled();
+      expect(requested()).toEqual([]);
+    });
+
+    it("re-parses a project whose check failed after a package install in a terminal", async () => {
+      await started();
+      ended("pip install dbt-core", 0);
+      // Shell integration couldn't tell how it ended.
+      ended("uv add dbt-duckdb", undefined);
+
+      expect(mockProjectIntegration.reparseProject).toHaveBeenCalledTimes(2);
+      expect(requested()).toEqual(["terminalInstall", "terminalInstall"]);
+    });
+
+    it("does nothing after a failed install or another command", async () => {
+      await started();
+      ended("pip install dbt-cor", 1);
+      ended("dbt run", 0);
+
+      expect(mockProjectIntegration.reparseProject).not.toHaveBeenCalled();
+    });
+
+    it("never throws to the terminal event, whatever it carries", async () => {
+      await started();
+
+      expect(() => shellExecutionEnded!({ exitCode: 0 })).not.toThrow();
+      expect(mockProjectIntegration.reparseProject).not.toHaveBeenCalled();
+    });
+
+    it("starts without the terminal event in an editor that has none", async () => {
+      delete (vscode.window as any).onDidEndTerminalShellExecution;
+      await started();
+      envChanged!(undefined);
+
+      expect(mockProjectIntegration.reparseProject).toHaveBeenCalledTimes(1);
+    });
+  });
+});
+
+describe("DBTProject.getDepsFailure", () => {
+  const failure = {
+    reason: "Runtime Error Could not connect to hub.getdbt.com",
+    exitCode: 2,
+    endedAt: 1,
+    automatic: true,
+  };
+  const read = (dbtProjectIntegration: object) =>
+    DBTProject.prototype.getDepsFailure.call({
+      dbtProjectIntegration,
+    } as unknown as DBTProject);
+
+  it("reads how the last dbt deps failed from dbt-integration", () => {
+    expect(read({ getDepsFailure: () => failure })).toBe(failure);
+    expect(read({ getDepsFailure: () => undefined })).toBeUndefined();
+  });
+
+  it("is undefined on a dbt-integration that doesn't keep it", () => {
+    expect(read({})).toBeUndefined();
   });
 });

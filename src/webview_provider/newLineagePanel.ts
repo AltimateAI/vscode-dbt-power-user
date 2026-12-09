@@ -50,6 +50,12 @@ import { ValidationProvider } from "../validation_provider";
 import { AltimateWebviewProvider } from "./altimateWebviewProvider";
 import { LineagePanelView } from "./lineagePanel";
 import {
+  droppedModelCard,
+  PartialGraphBanner,
+  partialGraphBanner,
+  partialGraphKey,
+} from "./lineagePartialGraph";
+import {
   locateErrorFile,
   manifestAgeBucket,
   StaleGraphActionId,
@@ -72,6 +78,24 @@ import { classifyLineageError, nodeCountBucket } from "./lineageTelemetry";
 // how often a shown banner is rebuilt to keep its age current, in ms.
 const DIAGNOSTICS_SETTLE_MS = 250;
 const AGE_REFRESH_MS = 60 * 1000;
+
+// The notice over a drawn graph: out of date, or drawn from a partial manifest.
+type LineageBanner = StaleGraphBanner | PartialGraphBanner;
+
+type NeighbourCommand = "upstreamTables" | "downstreamTables";
+
+// What the canvas draws of a neighbours answer: each table with the counts its
+// node shows. A node the manifest no longer has answers no tables.
+const servedTablesKey = (body: {
+  tables?: { table: string; upstreamCount: number; downstreamCount: number }[];
+}): string =>
+  JSON.stringify(
+    body.tables?.map(({ table, upstreamCount, downstreamCount }) => [
+      table,
+      upstreamCount,
+      downstreamCount,
+    ]) ?? null,
+  );
 
 // The banner's "Try again" runs this; the button is hidden while it isn't
 // registered.
@@ -97,6 +121,20 @@ function lineAtOffset(text: string, offset: number): number {
   return line;
 }
 
+// A run of errors in one project, as the panel showed them.
+interface ErrorEpisode {
+  // The first error's.
+  errorKind: string;
+  diagnosticCategory: string;
+  errorPhase: string;
+  since: number;
+  // A graph showed under the error at some point.
+  graphShown: boolean;
+  // The manifests the error showed with. A recovery is a graph from a later
+  // parse, not one of these drawn while a parse runs.
+  seen: WeakSet<ManifestCacheProjectAddedEvent>;
+}
+
 class DerivedCancellationTokenSource extends CancellationTokenSource {
   constructor(linkedToken: CancellationToken) {
     super();
@@ -118,16 +156,43 @@ export class NewLineagePanel
   // active file. Used to avoid redundant re-renders on every cursor move; the
   // panel only re-roots when the cursor moves onto a different source table.
   private lastRenderedSourceKey: string | undefined;
-  // Telemetry is per window session: one error event per error kind, and one
-  // lineageRendered for the first graph, with the kinds shown before it.
+  // Telemetry is per window session: one error event per error kind and phase,
+  // and one lineageRendered for the first graph, with the kinds shown before it.
+  private reportedErrors = new Set<string>();
   private reportedErrorKinds = new Set<string>();
   private firstErrorAt: number | undefined;
   private renderReported = false;
+  // Each project's error episode, from the first error the panel shows for it
+  // until a current graph of it is drawn: a recovery. One lineageRecovered per
+  // error kind and phase, as for the error events.
+  private errorEpisodes = new Map<string, ErrorEpisode>();
+  private reportedRecoveries = new Set<string>();
   // The stale-graph banner as last sent, and whether a graph was drawn with
   // it, so a diagnostics change only posts when the banner changes.
   private graphDrawn = false;
   private postedBanner: string | undefined;
+  private postedBannerKind: string | undefined;
   private reparseAvailable = false;
+  // The error the last Try again ended on, when it was the one it started on,
+  // its project's root, and when it ended. A card for that error of that
+  // project says it was checked again.
+  private checkedAgain:
+    | { message: string; root?: string; at: Date }
+    | undefined;
+  // The project the shown card's error came from. Its buttons act on it after
+  // its editor closes, which leaves the card up.
+  private cardFrom: DBTProject | undefined;
+  // The files missing from the manifest the webview's canvas was last drawn
+  // from (partialGraphKey), or undefined before a graph is drawn on it.
+  private canvasPartialKey: string | undefined;
+  // The neighbours the panel served the webview's canvas (upstreamTables and
+  // downstreamTables), each as the manifest had them, by command and table.
+  // The canvas draws them and keeps them while the starting node is on it, so
+  // a manifest that changes any of them must be drawn afresh.
+  private servedNeighbours = new Map<
+    string,
+    { command: NeighbourCommand; table: string; ids: string[]; served: string }
+  >();
   // The project and manifest event the drawn graph came from. The banner
   // follows them, not the active editor, which can close or move to a file
   // outside the project while the graph stays drawn.
@@ -143,7 +208,8 @@ export class NewLineagePanel
   private noGraphShown = false;
   private renderedBlocking: string | undefined;
   private rebuildInProgress = false;
-  // One lineageStateShown per card kind, and one setup toast, per window.
+  // One lineageStateShown per card kind (and packages variant), and one setup
+  // toast, per window.
   private reportedCardKinds = new Set<string>();
   private setupToastShown = false;
   private setupToastTimer: ReturnType<typeof setTimeout> | undefined;
@@ -235,6 +301,41 @@ export class NewLineagePanel
     return resolved;
   }
 
+  private neighbours(command: NeighbourCommand, table: string) {
+    return command === "upstreamTables"
+      ? this.dbtLineageService.getUpstreamTables({ table })
+      : this.dbtLineageService.getDownstreamTables({ table });
+  }
+
+  // Whether the current manifest gives a different answer for any neighbours
+  // the canvas was served. A failed read redraws nothing.
+  private servedNeighboursChanged(): boolean {
+    try {
+      return [...this.servedNeighbours.values()].some(
+        ({ command, table, served }) =>
+          servedTablesKey(this.neighbours(command, table)) !== served,
+      );
+    } catch (error) {
+      this.dbtTerminal.debug(
+        "Lineage:servedNeighboursChanged",
+        "Could not compare the drawn graph's neighbours with the manifest, so the graph is not redrawn",
+        error,
+      );
+      return false;
+    }
+  }
+
+  // Whether the canvas the neighbours were served to has this node: the
+  // webview keeps that canvas for a node on it and draws a new one otherwise.
+  private onServedCanvas(table: string | undefined): boolean {
+    if (table === undefined) {
+      return true;
+    }
+    return [...this.servedNeighbours.values()].some(
+      ({ table: asked, ids }) => asked === table || ids.includes(table),
+    );
+  }
+
   private forgetDrawnGraph() {
     clearTimeout(this.diagnosticsTimer);
     this.diagnosticsTimer = undefined;
@@ -244,10 +345,18 @@ export class NewLineagePanel
     this.noGraphShown = false;
     this.drawnFrom = undefined;
     this.postedBanner = undefined;
+    this.postedBannerKind = undefined;
+    this.checkedAgain = undefined;
+    this.cardFrom = undefined;
+    this.canvasPartialKey = undefined;
+    this.servedNeighbours.clear();
   }
 
   protected onWebviewReady() {
     super.onWebviewReady();
+    // A webview that (re)loads starts with an empty canvas.
+    this.canvasPartialKey = undefined;
+    this.servedNeighbours.clear();
     this.renderStartingNode();
     this.checkReparseAvailable();
   }
@@ -316,16 +425,23 @@ export class NewLineagePanel
     if (!this._panel || !this.graphDrawn) {
       return;
     }
-    this.postBanner(this.getStaleGraphBanner());
+    // Either notice, the partial-graph one included, shows an error of the
+    // drawn project.
+    const banner = this.getLineageBanner();
+    if (banner) {
+      this.noteErrorShown(this.drawnFrom?.project, true, this.drawnFrom?.event);
+    }
+    this.postBanner(banner);
   }
 
-  // Keeps a minute timer running exactly while a banner shows.
-  private syncAgeTimer(banner: StaleGraphBanner | undefined) {
-    if (banner && this.ageTimer === undefined) {
+  // Keeps a minute timer running exactly while a banner with an age shows.
+  private syncAgeTimer(banner: LineageBanner | undefined) {
+    const aging = banner !== undefined && banner.id !== "partial-graph";
+    if (aging && this.ageTimer === undefined) {
       this.ageTimer = setInterval(() => this.refreshBanner(), AGE_REFRESH_MS);
       // The timer alone never keeps the extension host busy.
       this.ageTimer.unref?.();
-    } else if (!banner && this.ageTimer !== undefined) {
+    } else if (!aging && this.ageTimer !== undefined) {
       clearInterval(this.ageTimer);
       this.ageTimer = undefined;
     }
@@ -348,13 +464,14 @@ export class NewLineagePanel
     );
   }
 
-  private postBanner(banner: StaleGraphBanner | undefined) {
+  private postBanner(banner: LineageBanner | undefined) {
     this.syncAgeTimer(banner);
     const serialized = JSON.stringify(banner ?? null);
     if (serialized === this.postedBanner) {
       return;
     }
     this.postedBanner = serialized;
+    this.postedBannerKind = banner?.id;
     this._panel?.webview.postMessage({
       command: "lineageBanner",
       args: { banner },
@@ -379,6 +496,9 @@ export class NewLineagePanel
 
   init() {
     this.terminal.debug("newLineagePanel:init", "init", this._panel);
+    // The graph asks for its graph on an empty canvas: on load, after a
+    // redraw and after its Reset.
+    this.servedNeighbours.clear();
     this.changedActiveColorTheme();
     this.renderStartingNode();
   }
@@ -390,6 +510,10 @@ export class NewLineagePanel
     const startingNode = this.getStartingNode(resolvedSource);
     this.graphDrawn = startingNode?.node !== undefined;
     this.noGraphShown = !this.graphDrawn;
+    if (this.graphDrawn) {
+      this.checkedAgain = undefined;
+      this.cardFrom = undefined;
+    }
     const project = this.queryManifestService.getProject();
     this.drawnFrom =
       this.graphDrawn && project
@@ -398,23 +522,60 @@ export class NewLineagePanel
             event: this.queryManifestService.getEventByCurrentProject()?.event,
           }
         : undefined;
-    const lineageBanner = this.graphDrawn
-      ? this.getStaleGraphBanner()
-      : undefined;
+    const lineageBanner = this.graphDrawn ? this.getLineageBanner() : undefined;
     this.postedBanner = JSON.stringify(lineageBanner ?? null);
+    this.postedBannerKind = lineageBanner?.id;
     this.syncAgeTimer(lineageBanner);
+    // The webview keeps its canvas when the starting node is already on it,
+    // and only highlights the node. A manifest that loses or regains what
+    // failed to parse must be drawn afresh, or the canvas keeps the graph
+    // from before and the notice describes a graph that isn't shown.
+    const partialKey = this.graphDrawn
+      ? partialGraphKey(this.drawnFrom?.event?.partialManifest)
+      : undefined;
+    // A starting node that isn't on the canvas gets a new one, which asks for
+    // its neighbours again.
+    if (!this.onServedCanvas(startingNode?.node?.table)) {
+      this.servedNeighbours.clear();
+    }
+    // One that is must also be drawn afresh when the manifest changes a
+    // neighbour the canvas was served: a clean parse that moves a drawn
+    // model's refs leaves its old edges drawn.
+    const redraw =
+      (partialKey !== undefined &&
+        this.canvasPartialKey !== undefined &&
+        partialKey !== this.canvasPartialKey) ||
+      (this.graphDrawn && this.servedNeighboursChanged());
+    if (partialKey !== undefined) {
+      this.canvasPartialKey = partialKey;
+    }
+    if (redraw) {
+      this.servedNeighbours.clear();
+    }
     this._panel.webview.postMessage({
       command: "render",
-      args: { ...startingNode, lineageBanner },
+      args: { ...startingNode, lineageBanner, ...(redraw ? { redraw } : {}) },
     });
     if (startingNode?.node) {
-      this.reportLineageRendered();
+      // An error still stands, so the graph comes from the last good parse.
+      const blocking = this.findBlockingDiagnostic();
+      // A graph from a partial manifest stands under dbt's parse errors: no
+      // recovery until a parse with none.
+      if (blocking || lineageBanner?.id === "partial-graph") {
+        this.noteErrorShown(project, true, this.drawnFrom?.event, blocking);
+      } else {
+        this.reportRecovery(project, this.drawnFrom?.event);
+      }
+      this.reportLineageRendered(project, blocking);
     }
   }
 
   // The panel draws while hidden too (the webview is retained), so this counts
   // the first graph of the session whether or not the user was looking.
-  private reportLineageRendered() {
+  private reportLineageRendered(
+    project: DBTProject | undefined,
+    blocking: { message: string; category: string } | undefined,
+  ) {
     if (this.renderReported) {
       return;
     }
@@ -423,16 +584,20 @@ export class NewLineagePanel
     try {
       const event = this.queryManifestService.getEventByCurrentProject()?.event;
       const nodeCount = event ? [...event.nodeMetaMap.nodes()].length : 0;
-      // An error still stands, so the graph comes from the last good parse.
-      const stale = this.findBlockingDiagnostic() !== undefined;
+      const stale = blocking !== undefined;
       const properties: { [key: string]: string } = {
         nodeCountBucket: nodeCountBucket(nodeCount),
         staleManifest: String(stale),
+        partialManifest: String(event?.partialManifest !== undefined),
         manifestAgeBucket: stale
           ? manifestAgeBucket(this.getManifestInfo().writtenAt, Date.now())
           : "none",
         errorKindsBefore:
           [...this.reportedErrorKinds].sort().join(",") || "none",
+        // The error the stale graph stands under.
+        errorKind: blocking ? classifyLineageError(blocking.message) : "none",
+        diagnosticCategory: blocking?.category ?? "none",
+        errorPhase: blocking ? this.errorPhase(project) : "none",
       };
       const measurements =
         this.firstErrorAt !== undefined
@@ -461,6 +626,20 @@ export class NewLineagePanel
     const { id = syncRequestId, params } = args;
 
     if (command === "lineageBannerAction") {
+      // The button runs whether or not its report goes out.
+      try {
+        this.telemetry.sendTelemetryEvent("lineageAction", {
+          kind: this.postedBannerKind ?? "unknown",
+          action: args.action,
+          from: "banner",
+        });
+      } catch (error) {
+        this.dbtTerminal.debug(
+          "Lineage:lineageBannerAction",
+          "Could not report the chip's button",
+          error,
+        );
+      }
       await this.runLineageAction(args.action, args.params);
       return;
     }
@@ -473,17 +652,14 @@ export class NewLineagePanel
       await this.runLineageAction(args.action, args.params);
       return;
     }
-    if (command === "upstreamTables") {
-      const body = this.dbtLineageService.getUpstreamTables(params);
-      this._panel?.webview.postMessage({
-        command: "response",
-        args: { id, syncRequestId, body, status: true },
+    if (command === "upstreamTables" || command === "downstreamTables") {
+      const body = this.neighbours(command, params.table);
+      this.servedNeighbours.set(`${command}:${params.table}`, {
+        command,
+        table: params.table,
+        ids: body.tables?.map(({ table }) => table) ?? [],
+        served: servedTablesKey(body),
       });
-      return;
-    }
-
-    if (command === "downstreamTables") {
-      const body = this.dbtLineageService.getDownstreamTables(params);
       this._panel?.webview.postMessage({
         command: "response",
         args: { id, syncRequestId, body, status: true },
@@ -1032,6 +1208,8 @@ export class NewLineagePanel
   }
 
   private static readonly DBT_FILE_EXTENSIONS = [".sql", ".py", ".csv"];
+  // The files a model is defined in.
+  private static readonly MODEL_FILE_EXTENSIONS = [".sql", ".py"];
 
   // Sources are declared in YAML, which has no 1:1 file→node mapping (one file
   // can define many sources/tables). These extensions opt a file into the
@@ -1051,14 +1229,44 @@ export class NewLineagePanel
     return path.basename(fileName);
   }
 
-  // What the panel shows when it can't draw a graph.
-  private getNoGraphState(): {
+  // What the panel shows when it can't draw a graph. `dropped` is the card for
+  // an active model a partial manifest left out; it takes the error's place.
+  private getNoGraphState(dropped?: LineageCard): {
     lineageCard?: LineageCard;
     missingLineageMessage?: { message: string };
   } {
     const blocking = this.findBlockingDiagnostic();
     this.renderedBlocking = blocking?.message;
-    if (!blocking) {
+    const project = this.queryManifestService.getProject();
+    const kept = this.checkedAgain;
+    if (
+      dropped ||
+      blocking?.message !== kept?.message ||
+      project?.projectRoot.fsPath !== kept?.root
+    ) {
+      // Gone, another error (a left-out model's card names its own file's),
+      // or another project's: the same one coming back is checked anew.
+      this.checkedAgain = undefined;
+    }
+    if (blocking) {
+      this.reportLineageError(
+        blocking.message,
+        blocking.category,
+        this.errorPhase(project),
+      );
+      this.noteErrorShown(
+        project,
+        false,
+        this.queryManifestService.getEventByCurrentProject()?.event,
+        blocking,
+      );
+    }
+    const card =
+      dropped ??
+      (blocking && this.buildCard(blocking, project, this.checkedAgain?.at));
+    // The card's buttons act on the project it came from.
+    this.cardFrom = card ? project : undefined;
+    if (!card) {
       return {
         missingLineageMessage: {
           message:
@@ -1066,15 +1274,12 @@ export class NewLineagePanel
         },
       };
     }
-    this.reportLineageError(blocking.message, blocking.category);
-    const card = this.buildCard(
-      blocking,
-      this.queryManifestService.getProject(),
-    );
-    if (!this.reportedCardKinds.has(card.kind)) {
-      this.reportedCardKinds.add(card.kind);
+    const shown = card.variant ? `${card.kind}:${card.variant}` : card.kind;
+    if (!this.reportedCardKinds.has(shown)) {
+      this.reportedCardKinds.add(shown);
       this.telemetry.sendTelemetryEvent("lineageStateShown", {
         kind: card.kind,
+        ...(card.variant && { variant: card.variant }),
       });
     }
     return { lineageCard: card };
@@ -1083,6 +1288,7 @@ export class NewLineagePanel
   private buildCard(
     blocking: { message: string; category: string },
     project?: DBTProject,
+    checkedAgainAt?: Date,
   ): LineageCard {
     return lineageCard({
       message: blocking.message,
@@ -1092,6 +1298,8 @@ export class NewLineagePanel
       pythonPath: this.safely(() => project?.getPythonPath()),
       profilesPath: this.safely(() => this.profilesPath(project)),
       canReparse: this.reparseAvailable,
+      depsFailure: this.safely(() => project?.getDepsFailure()),
+      checkedAgainAt,
     });
   }
 
@@ -1179,6 +1387,57 @@ export class NewLineagePanel
     }
   }
 
+  // A partial manifest's notice takes the out-of-date one's place: the graph is
+  // from the latest parse, which dbt reported errors for.
+  private getLineageBanner(): LineageBanner | undefined {
+    return this.getPartialGraphBanner() ?? this.getStaleGraphBanner();
+  }
+
+  private getPartialGraphBanner(): PartialGraphBanner | undefined {
+    try {
+      const project = this.drawnFrom?.project;
+      if (!project) {
+        return undefined;
+      }
+      return partialGraphBanner({
+        graphDrawn: this.graphDrawn,
+        partial: this.drawnFrom?.event?.partialManifest,
+        projectRoot: project.projectRoot.fsPath,
+      });
+    } catch (error) {
+      this.dbtTerminal.debug(
+        "Lineage:getPartialGraphBanner",
+        "Could not build the partial-graph notice",
+        error,
+      );
+      return undefined;
+    }
+  }
+
+  // The card for the active model when a partial manifest left it out because
+  // its own file failed to parse.
+  private getDroppedModelCard(
+    event: ManifestCacheProjectAddedEvent,
+    filePath: string,
+    modelName: string,
+  ): LineageCard | undefined {
+    const ext = path.extname(filePath).toLowerCase();
+    if (!NewLineagePanel.MODEL_FILE_EXTENSIONS.includes(ext)) {
+      return undefined;
+    }
+    const project = this.queryManifestService.getProject();
+    return this.safely(
+      () =>
+        project &&
+        droppedModelCard({
+          partial: event.partialManifest,
+          projectRoot: project.projectRoot.fsPath,
+          filePath,
+          modelName,
+        }),
+    );
+  }
+
   private getStaleGraphBanner(): StaleGraphBanner | undefined {
     try {
       // Not findBlockingDiagnostic(): it turns a failed lookup into an error to
@@ -1242,7 +1501,9 @@ export class NewLineagePanel
   private async runLineageAction(
     action: StaleGraphActionId | LineageCardActionId,
     params?: { path?: string; line?: number; package?: string },
-    project = this.drawnFrom?.project ?? this.queryManifestService.getProject(),
+    project = this.drawnFrom?.project ??
+      this.cardFrom ??
+      this.queryManifestService.getProject(),
   ) {
     try {
       switch (action) {
@@ -1273,12 +1534,17 @@ export class NewLineagePanel
         case "showProblems":
           await commands.executeCommand("workbench.action.problems.focus");
           return;
-        case "tryAgain":
+        case "tryAgain": {
+          // The project re-parsed, which the banner's graph keeps after its
+          // editor closes.
+          const before = this.findBlockingDiagnostic(project)?.message;
           await commands.executeCommand(
             REPARSE_PROJECT_COMMAND,
             project?.projectRoot,
           );
+          this.noteCheckedAgain(before, project);
           return;
+        }
         case "revealFile":
           await commands.executeCommand(
             "revealInExplorer",
@@ -1299,13 +1565,7 @@ export class NewLineagePanel
           if (project === undefined) {
             throw new Error("There's no dbt project to run dbt deps in");
           }
-          await window.withProgress(
-            {
-              location: ProgressLocation.Notification,
-              title: `Running dbt deps in ${path.basename(project.projectRoot.fsPath)}`,
-            },
-            () => project.installDeps(),
-          );
+          await this.runDeps(project);
           return;
         case "showOutput":
           await this.terminal.show(true);
@@ -1331,6 +1591,49 @@ export class NewLineagePanel
           "Could not run the lineage action: " + (error as Error).message,
         ),
       );
+    }
+  }
+
+  // A failed run draws the card again, which then says why. One that installs
+  // the packages re-checks the project, which draws it again.
+  private async runDeps(project: DBTProject) {
+    let installed = false;
+    try {
+      const result = await window.withProgress(
+        {
+          location: ProgressLocation.Notification,
+          title: `Running dbt deps in ${path.basename(project.projectRoot.fsPath)}`,
+        },
+        () => project.installDeps(),
+      );
+      installed = result?.exitCode === 0;
+    } finally {
+      if (!installed && this.noGraphShown) {
+        this.renderStartingNode();
+      }
+    }
+  }
+
+  // A Try again that ends on the error it started on redraws the card, which
+  // then says so: the error alone looks as if nothing happened.
+  private noteCheckedAgain(before: string | undefined, project?: DBTProject) {
+    const after = this.findBlockingDiagnostic(project)?.message;
+    if (after === undefined || after !== before) {
+      this.checkedAgain = undefined;
+      return;
+    }
+    this.checkedAgain = {
+      message: after,
+      root: project?.projectRoot.fsPath,
+      at: new Date(),
+    };
+    // Drawn now when the panel follows that project. With its editor closed, a
+    // render would show the note to open a file; the card's next render says it.
+    if (
+      this.noGraphShown &&
+      this.queryManifestService.getProject() === project
+    ) {
+      this.renderStartingNode();
     }
   }
 
@@ -1391,11 +1694,14 @@ export class NewLineagePanel
     return this.readProjectName(project.projectRoot.fsPath) ?? loaded;
   }
 
-  private findBlockingDiagnostic():
-    | { message: string; category: string }
-    | undefined {
+  // The active editor's project's, unless another project is given.
+  private findBlockingDiagnostic(
+    project?: DBTProject,
+  ): { message: string; category: string } | undefined {
     try {
-      return this.queryManifestService.getProject()?.getBlockingDiagnostic();
+      return (
+        project ?? this.queryManifestService.getProject()
+      )?.getBlockingDiagnostic();
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       return { message, category: "unknown" };
@@ -1403,8 +1709,8 @@ export class NewLineagePanel
   }
 
   // The output channel logs every render; telemetry gets the first render of
-  // each error kind in the session.
-  private reportLineageError(message: string, category: string) {
+  // each error kind in each phase of the session.
+  private reportLineageError(message: string, category: string, phase: string) {
     const err = new Error(message);
     const sendTelemetry = false;
     this.dbtTerminal.error(
@@ -1414,9 +1720,11 @@ export class NewLineagePanel
       sendTelemetry,
     );
     const errorKind = classifyLineageError(message);
-    if (this.reportedErrorKinds.has(errorKind)) {
+    const reported = `${phase}:${errorKind}`;
+    if (this.reportedErrors.has(reported)) {
       return;
     }
+    this.reportedErrors.add(reported);
     this.reportedErrorKinds.add(errorKind);
     this.firstErrorAt ??= Date.now();
     // The event keeps the name it had when the terminal sent it, so existing
@@ -1426,7 +1734,103 @@ export class NewLineagePanel
       message,
       errorKind,
       diagnosticCategory: category,
+      errorPhase: phase,
     });
+  }
+
+  // Whether the project's error came at startup or later; "unknown" when that
+  // can't be read.
+  private errorPhase(project: DBTProject | undefined): string {
+    try {
+      return project?.getErrorPhase() ?? "unknown";
+    } catch {
+      return "unknown";
+    }
+  }
+
+  // An error of the project shows, with the manifest the panel has: as the
+  // card, or under a graph drawn before it (`graphShown`). The first one starts
+  // the project's error episode.
+  private noteErrorShown(
+    project: DBTProject | undefined,
+    graphShown: boolean,
+    manifest: ManifestCacheProjectAddedEvent | undefined,
+    blocking?: { message: string; category: string },
+  ) {
+    try {
+      if (!project) {
+        return;
+      }
+      const key = project.projectRoot.fsPath;
+      let episode = this.errorEpisodes.get(key);
+      if (!episode) {
+        const error = blocking ?? project.getBlockingDiagnostic();
+        if (!error) {
+          return;
+        }
+        episode = {
+          errorKind: classifyLineageError(error.message),
+          diagnosticCategory: error.category,
+          errorPhase: this.errorPhase(project),
+          since: Date.now(),
+          graphShown: false,
+          seen: new WeakSet(),
+        };
+        this.errorEpisodes.set(key, episode);
+      }
+      episode.graphShown ||= graphShown;
+      if (manifest) {
+        episode.seen.add(manifest);
+      }
+    } catch (error) {
+      this.dbtTerminal.debug(
+        "Lineage:noteErrorShown",
+        "Could not note the error shown",
+        error,
+      );
+    }
+  }
+
+  // A graph of the project is drawn with no error standing. From a manifest
+  // parsed since the error showed, it ends the project's error episode, if any:
+  // a recovery, whatever was drawn before.
+  private reportRecovery(
+    project: DBTProject | undefined,
+    manifest: ManifestCacheProjectAddedEvent | undefined,
+  ) {
+    try {
+      if (!project || !manifest) {
+        return;
+      }
+      const key = project.projectRoot.fsPath;
+      const episode = this.errorEpisodes.get(key);
+      if (!episode || episode.seen.has(manifest)) {
+        return;
+      }
+      this.errorEpisodes.delete(key);
+      const reported = `${episode.errorPhase}:${episode.errorKind}`;
+      if (this.reportedRecoveries.has(reported)) {
+        return;
+      }
+      this.reportedRecoveries.add(reported);
+      this.telemetry.sendTelemetryEvent(
+        "lineageRecovered",
+        {
+          errorKind: episode.errorKind,
+          diagnosticCategory: episode.diagnosticCategory,
+          errorPhase: episode.errorPhase,
+          // "stale": a graph drawn before the fix showed while the error stood.
+          graphBefore: episode.graphShown ? "stale" : "none",
+        },
+        { msSinceError: Date.now() - episode.since },
+      );
+    } catch (error) {
+      this.dbtTerminal.debug(
+        "Lineage:reportRecovery",
+        "Could not report the recovery",
+        error,
+      );
+    }
   }
 
   private getStartingNode(resolvedSource?: ResolvedSourceTable):
@@ -1528,7 +1932,13 @@ export class NewLineagePanel
     );
     return {
       aiEnabled,
-      ...this.getNoGraphState(),
+      ...this.getNoGraphState(
+        this.getDroppedModelCard(
+          event.event,
+          editor.document.fileName,
+          tableName,
+        ),
+      ),
     };
   }
 
