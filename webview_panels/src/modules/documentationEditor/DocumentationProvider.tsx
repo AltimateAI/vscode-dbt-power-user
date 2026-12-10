@@ -5,6 +5,7 @@ import {
 } from "@modules/app/requestExecutor";
 import { IncomingMessageProps } from "@modules/app/types";
 import useAppContext from "@modules/app/useAppContext";
+import useTenantInfo from "@modules/app/useTenantInfo";
 import { panelLogger } from "@modules/logger";
 import { TelemetryEvents } from "@telemetryEvents";
 import {
@@ -82,6 +83,7 @@ const DocumentationProvider = (): JSX.Element => {
   const {
     state: { isComponentsApiInitialized },
   } = useAppContext();
+  useTenantInfo();
   const [state, dispatch] = useReducer(
     documentationSlice.reducer,
     documentationSlice.getInitialState(),
