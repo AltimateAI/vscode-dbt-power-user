@@ -24,7 +24,7 @@ import * as os from "os";
 import * as path from "path";
 import * as vscode from "vscode";
 import { AltimateRequest } from "../../altimate";
-import { DBTProject } from "../../dbt_client/dbtProject";
+import { DBTProject, RECHECK_WINDOW_MS } from "../../dbt_client/dbtProject";
 import { DBTProjectLog } from "../../dbt_client/dbtProjectLog";
 import { ManifestCacheChangedEvent } from "../../dbt_client/event/manifestCacheChangedEvent";
 import { setEffectiveDbtIntegrationMode } from "../../dbt_client/integrationMode";
@@ -2319,8 +2319,16 @@ describe("DBTProject Test Suite", () => {
       mockTelemetry.sendTelemetryEvent.mock.calls
         .filter((call) => call[0] === "projectRecheckRequested")
         .map((call) => (call[1] as { trigger: string }).trigger);
+    const requestsCovered = () =>
+      mockTelemetry.sendTelemetryEvent.mock.calls
+        .filter((call) => call[0] === "projectRecheckRequested")
+        .map((call) => (call[2] as { requests: number }).requests);
+    // A check runs once its window has passed.
+    const windowPassed = () => jest.advanceTimersByTime(RECHECK_WINDOW_MS);
 
     beforeEach(() => {
+      // `started` waits on setImmediate for the listeners to subscribe.
+      jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick"] });
       checkFailed = true;
       rebuildManifestDiagnostics = [];
       envChanged = undefined;
@@ -2348,22 +2356,79 @@ describe("DBTProject Test Suite", () => {
 
     afterEach(() => {
       delete (vscode.window as any).onDidEndTerminalShellExecution;
+      jest.useRealTimers();
     });
 
     it("re-parses a project whose check failed when the environment variables change", async () => {
       await started();
       envChanged!(undefined);
+      expect(mockProjectIntegration.reparseProject).not.toHaveBeenCalled();
 
+      windowPassed();
       expect(mockProjectIntegration.reparseProject).toHaveBeenCalledTimes(1);
       expect(requested()).toEqual(["envChange"]);
+      expect(requestsCovered()).toEqual([1]);
+    });
+
+    it("checks once, restarting dbt once, for a burst of changes in the same second", async () => {
+      await started();
+      for (let i = 0; i < 20; i++) {
+        envChanged!(i % 2 ? undefined : vscode.Uri.file("/test/workspace"));
+      }
+      ended("pip install dbt-core", 0);
+      jest.advanceTimersByTime(RECHECK_WINDOW_MS - 1);
+      expect(mockProjectIntegration.reparseProject).not.toHaveBeenCalled();
+
+      jest.advanceTimersByTime(1);
+      expect(mockProjectIntegration.reparseProject).toHaveBeenCalledTimes(1);
+      expect(requested()).toEqual(["envChange"]);
+      expect(requestsCovered()).toEqual([21]);
+
+      // A change after the window has run asks for a new check.
+      envChanged!(undefined);
+      windowPassed();
+      expect(mockProjectIntegration.reparseProject).toHaveBeenCalledTimes(2);
+      expect(requestsCovered()).toEqual([21, 1]);
+    });
+
+    it("keeps one window open from the first request, whatever arrives later", async () => {
+      await started();
+      envChanged!(undefined);
+      jest.advanceTimersByTime(RECHECK_WINDOW_MS - 1);
+      envChanged!(undefined);
+      jest.advanceTimersByTime(1);
+
+      expect(mockProjectIntegration.reparseProject).toHaveBeenCalledTimes(1);
+      expect(requestsCovered()).toEqual([2]);
+    });
+
+    it("skips the check when the project recovered within the window", async () => {
+      await started();
+      envChanged!(undefined);
+      checkFailed = false;
+      windowPassed();
+
+      expect(mockProjectIntegration.reparseProject).not.toHaveBeenCalled();
+      expect(requested()).toEqual([]);
+    });
+
+    it("drops a scheduled check when the project is disposed", async () => {
+      await started();
+      envChanged!(undefined);
+      await dbtProject.dispose();
+      windowPassed();
+
+      expect(mockProjectIntegration.reparseProject).not.toHaveBeenCalled();
     });
 
     it("re-parses for a .env change in the project's own workspace folder only", async () => {
       await started();
       envChanged!(vscode.Uri.file("/elsewhere"));
+      windowPassed();
       expect(mockProjectIntegration.reparseProject).not.toHaveBeenCalled();
 
       envChanged!(vscode.Uri.file("/test/workspace"));
+      windowPassed();
       expect(mockProjectIntegration.reparseProject).toHaveBeenCalledTimes(1);
     });
 
@@ -2378,6 +2443,7 @@ describe("DBTProject Test Suite", () => {
       ];
       await started();
       envChanged!(undefined);
+      windowPassed();
 
       expect(mockProjectIntegration.reparseProject).toHaveBeenCalledTimes(1);
     });
@@ -2387,6 +2453,7 @@ describe("DBTProject Test Suite", () => {
       await started();
       envChanged!(undefined);
       ended("pip install dbt-core", 0);
+      windowPassed();
 
       expect(mockProjectIntegration.reparseProject).not.toHaveBeenCalled();
       expect(requested()).toEqual([]);
@@ -2395,8 +2462,10 @@ describe("DBTProject Test Suite", () => {
     it("re-parses a project whose check failed after a package install in a terminal", async () => {
       await started();
       ended("pip install dbt-core", 0);
+      windowPassed();
       // Shell integration couldn't tell how it ended.
       ended("uv add dbt-duckdb", undefined);
+      windowPassed();
 
       expect(mockProjectIntegration.reparseProject).toHaveBeenCalledTimes(2);
       expect(requested()).toEqual(["terminalInstall", "terminalInstall"]);
@@ -2406,6 +2475,7 @@ describe("DBTProject Test Suite", () => {
       await started();
       ended("pip install dbt-cor", 1);
       ended("dbt run", 0);
+      windowPassed();
 
       expect(mockProjectIntegration.reparseProject).not.toHaveBeenCalled();
     });
@@ -2414,6 +2484,7 @@ describe("DBTProject Test Suite", () => {
       await started();
 
       expect(() => shellExecutionEnded!({ exitCode: 0 })).not.toThrow();
+      windowPassed();
       expect(mockProjectIntegration.reparseProject).not.toHaveBeenCalled();
     });
 
@@ -2421,6 +2492,7 @@ describe("DBTProject Test Suite", () => {
       delete (vscode.window as any).onDidEndTerminalShellExecution;
       await started();
       envChanged!(undefined);
+      windowPassed();
 
       expect(mockProjectIntegration.reparseProject).toHaveBeenCalledTimes(1);
     });
