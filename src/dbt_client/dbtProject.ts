@@ -93,9 +93,19 @@ import { RunResultsEvent } from "./event/runResultsEvent";
 import { getDbtIntegrationMode } from "./integrationMode";
 import { isPackageInstall } from "./packageInstallCommand";
 import { isInFolder, PythonEnvironment } from "./pythonEnvironment";
+import { VSCodeDBTTerminal } from "./vscodeTerminal";
 
 /** Telemetry attribute: a dbt-loom config is present, in dbt Fusion mode. */
 const DBT_LOOM_CONFIGURED = "dbtLoomConfigured";
+
+/** What asked for a project check after a change outside the project. */
+type RecheckTrigger = "envChange" | "terminalInstall";
+
+/**
+ * How long a check after a change outside the project waits for more
+ * requests to join it, counted from the first request.
+ */
+export const RECHECK_WINDOW_MS = 2000;
 
 interface FileNameTemplateMap {
   [key: string]: string;
@@ -186,6 +196,13 @@ export class DBTProject implements Disposable {
     errorKind: string;
     diagnosticCategory: string;
   };
+  // The check recheckAfter scheduled and has not run yet: what first asked
+  // for it and how many requests it covers.
+  private pendingRecheck?: {
+    trigger: RecheckTrigger;
+    requests: number;
+    timer: ReturnType<typeof setTimeout>;
+  };
 
   private _onProjectConfigChanged =
     new EventEmitter<ProjectConfigChangedEvent>();
@@ -221,6 +238,8 @@ export class DBTProject implements Disposable {
     DBTCommandExecution[]
   >();
   private queueStates: Map<string, boolean> = new Map<string, boolean>();
+  /** The queued commands running now: closing "Tasks - dbt" aborts them. */
+  private runningCommands = new Set<AbortController>();
 
   constructor(
     @inject(PythonEnvironment)
@@ -260,12 +279,19 @@ export class DBTProject implements Disposable {
 
     this.dbtProjectLog = this.dbtProjectLogFactory(this.onProjectConfigChanged);
 
+    // Kill Terminal on "Tasks - dbt" stops the dbt commands it shows.
+    if (this.terminal instanceof VSCodeDBTTerminal) {
+      this.disposables.push(
+        this.terminal.onDidClose(() => this.stopQueuedCommands()),
+      );
+    }
+
     // Check if dbt loom is installed for telemetry (only for core integration)
     const dbtIntegrationMode = getDbtIntegrationMode();
     this.dbtIntegrationMode = dbtIntegrationMode;
 
     if (dbtIntegrationMode === "core") {
-      this.isDbtLoomInstalled()
+      this.dbtLoomInstalled()
         .then((isInstalled) => {
           this.telemetry.setTelemetryCustomAttribute(
             "dbtLoomInstalled",
@@ -476,6 +502,25 @@ export class DBTProject implements Disposable {
       });
   }
 
+  /**
+   * The dbt-loom probe's answer for each interpreter path. It depends only on
+   * the interpreter (the one selected for the project's workspace folder), so
+   * projects that share one share a single probe.
+   */
+  private static dbtLoomProbes = new Map<string, Promise<boolean>>();
+
+  // Async: reading the interpreter before it is resolved throws, and that
+  // must reach the caller's catch as a rejection.
+  private async dbtLoomInstalled(): Promise<boolean> {
+    const interpreter = this.getPythonPath() ?? "";
+    let probe = DBTProject.dbtLoomProbes.get(interpreter);
+    if (probe === undefined) {
+      probe = this.isDbtLoomInstalled();
+      DBTProject.dbtLoomProbes.set(interpreter, probe);
+    }
+    return probe;
+  }
+
   // A terminal command ended: one that installed or removed packages, and
   // didn't fail, checks the project again. Never throws.
   private shellCommandEnded(event: TerminalShellExecutionEndEvent): void {
@@ -497,14 +542,13 @@ export class DBTProject implements Disposable {
    * Checks the project again, restarting dbt's process, after a change it reads
    * only as it starts (the environment variables, the installed packages) and
    * no watcher sees. Only while the project shows an error; a change for
-   * another workspace folder is skipped. Never throws.
+   * another workspace folder is skipped. One change can arrive as a burst of
+   * notifications, so requests within RECHECK_WINDOW_MS of the first one give
+   * a single check at the end of that window. Never throws.
    */
-  private recheckAfter(
-    trigger: "envChange" | "terminalInstall",
-    folder?: Uri,
-  ): void {
+  private recheckAfter(trigger: RecheckTrigger, folder?: Uri): void {
     try {
-      if (!this.isProjectCheckFailed() && !this.getBlockingDiagnostic()) {
+      if (!this.needsRecheck()) {
         return;
       }
       if (
@@ -514,9 +558,37 @@ export class DBTProject implements Disposable {
       ) {
         return;
       }
-      this.telemetry.sendTelemetryEvent("projectRecheckRequested", {
+      if (this.pendingRecheck) {
+        this.pendingRecheck.requests += 1;
+        return;
+      }
+      this.pendingRecheck = {
         trigger,
-      });
+        requests: 1,
+        timer: setTimeout(() => this.recheckNow(), RECHECK_WINDOW_MS),
+      };
+    } catch (error) {
+      this.terminal.debug(
+        "dbtProject:recheckAfter",
+        "Could not check the project again",
+        error,
+      );
+    }
+  }
+
+  /** Runs the check that recheckAfter scheduled, if the project still shows an error. Never throws. */
+  private recheckNow(): void {
+    const pending = this.pendingRecheck;
+    this.pendingRecheck = undefined;
+    try {
+      if (!pending || !this.needsRecheck()) {
+        return;
+      }
+      this.telemetry.sendTelemetryEvent(
+        "projectRecheckRequested",
+        { trigger: pending.trigger },
+        { requests: pending.requests },
+      );
       this.reparseProject().catch((error) =>
         this.terminal.debug(
           "dbtProject:recheckAfter",
@@ -531,6 +603,10 @@ export class DBTProject implements Disposable {
         error,
       );
     }
+  }
+
+  private needsRecheck(): boolean {
+    return this.isProjectCheckFailed() || !!this.getBlockingDiagnostic();
   }
 
   /**
@@ -2311,6 +2387,10 @@ export class DBTProject implements Disposable {
   }
 
   async dispose() {
+    if (this.pendingRecheck) {
+      clearTimeout(this.pendingRecheck.timer);
+      this.pendingRecheck = undefined;
+    }
     while (this.disposables.length) {
       const x = this.disposables.pop();
       if (x) {
@@ -2831,27 +2911,60 @@ export class DBTProject implements Disposable {
         }
       };
 
-      if (showProgress) {
-        await window.withProgress(
-          {
-            location: focus
-              ? ProgressLocation.Notification
-              : ProgressLocation.Window,
-            cancellable: true,
-            title: statusMessage,
-          },
-          async (_, token) => {
-            const abortController = new AbortController();
-            token.onCancellationRequested(() => abortController.abort());
-            await commandExecution(abortController.signal);
-          },
-        );
-      } else {
-        await commandExecution();
+      // Aborted by Cancel on the progress notification, or by closing
+      // "Tasks - dbt".
+      const abortController = new AbortController();
+      this.runningCommands.add(abortController);
+      try {
+        if (showProgress) {
+          await window.withProgress(
+            {
+              location: focus
+                ? ProgressLocation.Notification
+                : ProgressLocation.Window,
+              cancellable: true,
+              title: statusMessage,
+            },
+            async (_, token) => {
+              token.onCancellationRequested(() => abortController.abort());
+              await commandExecution(abortController.signal);
+            },
+          );
+        } else {
+          await commandExecution(abortController.signal);
+        }
+      } finally {
+        this.runningCommands.delete(abortController);
+        // Even when showing the progress throws, the queue moves on to the
+        // commands already waiting in it.
+        this.queueStates.set(queueName, false);
+        this.pickCommandToRun(queueName);
       }
-      this.queueStates.set(queueName, false);
-      this.pickCommandToRun(queueName);
     }
+  }
+
+  /**
+   * The user closed "Tasks - dbt": stop the running commands, as Cancel does,
+   * and drop the ones queued behind them.
+   */
+  private stopQueuedCommands(): void {
+    const running = [...this.runningCommands].filter(
+      (controller) => !controller.signal.aborted,
+    );
+    let queued = 0;
+    for (const queue of this.queues.values()) {
+      queued += queue.length;
+      queue.length = 0;
+    }
+    if (running.length === 0 && queued === 0) {
+      return;
+    }
+    running.forEach((controller) => controller.abort());
+    this.telemetry.sendTelemetryEvent(
+      "dbtCommandsStoppedByTerminalClose",
+      {},
+      { running: running.length, queued },
+    );
   }
 
   private getCurrentProjectIntegration(): DBTProjectIntegration {

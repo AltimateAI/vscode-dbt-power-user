@@ -3,6 +3,7 @@ import FeedbackButton from "@modules/commonActionButtons/FeedbackButton";
 import { Container, Stack, Tabs } from "@uicore";
 // import BigQueryCostEstimator from "../bigQuery/CostEstimator";
 import { executeRequestInSync } from "@modules/app/requestExecutor";
+import useTenantInfo from "@modules/app/useTenantInfo";
 import { panelLogger } from "@modules/logger";
 import Notebooks from "@modules/notebooks/Notebooks";
 import { useEffect, useMemo, useState } from "react";
@@ -12,6 +13,7 @@ import HelpButton from "./components/help/HelpButton";
 import classes from "./insights.module.scss";
 
 const Insights = (): JSX.Element => {
+  useTenantInfo();
   const [notebooksEnabled, setNotebooksEnabled] = useState(false);
 
   useEffect(() => {

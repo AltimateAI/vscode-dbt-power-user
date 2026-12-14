@@ -24,11 +24,12 @@ import * as os from "os";
 import * as path from "path";
 import * as vscode from "vscode";
 import { AltimateRequest } from "../../altimate";
-import { DBTProject } from "../../dbt_client/dbtProject";
+import { DBTProject, RECHECK_WINDOW_MS } from "../../dbt_client/dbtProject";
 import { DBTProjectLog } from "../../dbt_client/dbtProjectLog";
 import { ManifestCacheChangedEvent } from "../../dbt_client/event/manifestCacheChangedEvent";
 import { setEffectiveDbtIntegrationMode } from "../../dbt_client/integrationMode";
 import { PythonEnvironment } from "../../dbt_client/pythonEnvironment";
+import { VSCodeDBTTerminal } from "../../dbt_client/vscodeTerminal";
 import { AltimateAuthService } from "../../services/altimateAuthService";
 import { RunHistoryService } from "../../services/runHistoryService";
 import { SharedStateService } from "../../services/sharedStateService";
@@ -205,6 +206,10 @@ describe("DBTProject Test Suite", () => {
     mockPythonEnvironment = {
       pythonExtensionAvailable: true,
       pythonPath: "/usr/bin/python3",
+      // Every folder selects the window's interpreter unless a test says otherwise.
+      getPythonPath: jest.fn(function (this: { pythonPath: string }) {
+        return this.pythonPath;
+      }),
       initialize: jest.fn(() => Promise.resolve()),
       showInterpreterNotFound: jest.fn(() => Promise.resolve()),
       onPythonEnvironmentChanged: jest.fn().mockReturnValue({
@@ -1616,7 +1621,246 @@ describe("DBTProject Test Suite", () => {
     });
   });
 
+  describe('Kill Terminal on "Tasks - dbt"', () => {
+    // The pty Power User gives VS Code: VS Code calls `close` when the user
+    // closes the terminal (Kill Terminal).
+    let pty: { close: () => void } | undefined;
+    // Cancel on the progress notification.
+    let cancel: (() => void) | undefined;
+    let tasksTerminal: VSCodeDBTTerminal;
+    const createTerminal = vscode.window.createTerminal as jest.Mock;
+    const withProgress = vscode.window.withProgress as jest.Mock;
+    const originals = {
+      createTerminal: createTerminal.getMockImplementation(),
+      withProgress: withProgress.getMockImplementation(),
+    };
+
+    const waitFor = async (condition: () => boolean) => {
+      for (let i = 0; i < 100 && !condition(); i++) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    };
+
+    /** A queued dbt command that shows "Tasks - dbt" and runs until aborted. */
+    const longCommand = (name: string) => {
+      const run = {
+        started: false,
+        shown: false,
+        finished: false,
+        signal: undefined as AbortSignal | undefined,
+      };
+      const command = {
+        execute: async (signal?: AbortSignal) => {
+          run.started = true;
+          run.signal = signal;
+          await tasksTerminal.show(true);
+          run.shown = true;
+          await new Promise<void>((resolve) => {
+            signal?.addEventListener("abort", () => resolve());
+            // dbt finishing on its own, long after the test looks.
+            setTimeout(resolve, 2000);
+          });
+          run.finished = true;
+          return { stdout: "" };
+        },
+        getCommandAsString: () => `dbt run --select ${name}`,
+        focus: true,
+        showProgress: true,
+      };
+      return { run, command };
+    };
+
+    const queue = (command: unknown) =>
+      (dbtProject as any).addCommandToQueue("all", command);
+
+    beforeEach(() => {
+      pty = undefined;
+      cancel = undefined;
+      createTerminal.mockImplementation((options: any) => {
+        pty = options.pty;
+        return { show: jest.fn(), dispose: jest.fn() };
+      });
+      withProgress.mockImplementation((_options: any, task: any) =>
+        task(
+          { report: jest.fn() },
+          {
+            onCancellationRequested: (listener: () => void) => {
+              cancel = listener;
+              return { dispose: jest.fn() };
+            },
+          },
+        ),
+      );
+      tasksTerminal = new VSCodeDBTTerminal(mockTelemetry);
+      (tasksTerminal as any).outputChannel = {
+        info: jest.fn(),
+        debug: jest.fn(),
+        warn: jest.fn(),
+        error: jest.fn(),
+        appendLine: jest.fn(),
+      };
+      dbtProject = new DBTProject(
+        mockPythonEnvironment,
+        dbtProjectLogFactory as any,
+        mockCommandFactory,
+        tasksTerminal,
+        mockSharedStateService,
+        mockTelemetry,
+        mockExecutionInfrastructure,
+        jest.fn().mockReturnValue(mockProjectIntegration) as any,
+        mockAltimate,
+        mockValidationProvider,
+        mockAltimateAuthService,
+        mockRunHistoryService,
+        vscode.Uri.file("/test/project"),
+        {},
+        mockManifestChangedEmitter,
+      );
+      (dbtProject as any).createQueue("all");
+      (mockRunHistoryService as any).notifyCommandFailed = jest.fn();
+    });
+
+    afterEach(() => {
+      createTerminal.mockImplementation(originals.createTerminal!);
+      withProgress.mockImplementation(originals.withProgress!);
+    });
+
+    const stoppedEvents = () =>
+      (mockTelemetry.sendTelemetryEvent as jest.Mock).mock.calls.filter(
+        (call) => call[0] === "dbtCommandsStoppedByTerminalClose",
+      );
+
+    it("stops the dbt command running in it", async () => {
+      const first = longCommand("orders+");
+      queue(first.command);
+      await waitFor(() => first.run.shown);
+
+      pty!.close();
+
+      expect(first.run.signal?.aborted).toBe(true);
+      await waitFor(() => first.run.finished);
+      expect(stoppedEvents()).toEqual([
+        ["dbtCommandsStoppedByTerminalClose", {}, { running: 1, queued: 0 }],
+      ]);
+    });
+
+    it("drops the commands queued behind it", async () => {
+      const first = longCommand("orders+");
+      const second = longCommand("customers");
+      queue(first.command);
+      queue(second.command);
+      await waitFor(() => first.run.shown);
+
+      pty!.close();
+      await waitFor(() => first.run.finished);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+
+      expect(second.run.started).toBe(false);
+      expect(stoppedEvents()).toEqual([
+        ["dbtCommandsStoppedByTerminalClose", {}, { running: 1, queued: 1 }],
+      ]);
+    });
+
+    it("does nothing when no command is running", async () => {
+      await tasksTerminal.show(true);
+
+      pty!.close();
+
+      expect(stoppedEvents()).toEqual([]);
+    });
+
+    it("leaves Cancel as it was: the next queued command still runs", async () => {
+      const first = longCommand("orders+");
+      const second = longCommand("customers");
+      queue(first.command);
+      queue(second.command);
+      await waitFor(() => cancel !== undefined && first.run.shown);
+
+      cancel!();
+      await waitFor(() => second.run.shown);
+
+      expect(first.run.signal?.aborted).toBe(true);
+      expect(second.run.started).toBe(true);
+      expect(stoppedEvents()).toEqual([]);
+      // Let the second command end: nothing else aborts it.
+      pty!.close();
+      await waitFor(() => second.run.finished);
+    });
+
+    it("keeps the queue going when showing a command's progress fails", async () => {
+      withProgress.mockImplementationOnce(() =>
+        Promise.reject(new Error("progress failed")),
+      );
+      const first = longCommand("orders+");
+      (dbtProject as any).queues.get("all").push({
+        command: first.command.execute,
+        statusMessage: "dbt run --select orders+",
+        focus: true,
+        showProgress: true,
+      });
+      await expect((dbtProject as any).pickCommandToRun("all")).rejects.toThrow(
+        "progress failed",
+      );
+
+      const second = longCommand("customers");
+      queue(second.command);
+      await waitFor(() => second.run.shown);
+
+      expect(second.run.started).toBe(true);
+      pty!.close();
+      await waitFor(() => second.run.finished);
+    });
+
+    it("starts a command already waiting when showing the running one's progress fails", async () => {
+      let failProgress: (error: Error) => void = () => undefined;
+      withProgress.mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            failProgress = reject;
+          }),
+      );
+      const first = longCommand("orders+");
+      (dbtProject as any).queues.get("all").push({
+        command: first.command.execute,
+        statusMessage: "dbt run --select orders+",
+        focus: true,
+        showProgress: true,
+      });
+      const firstRun = (dbtProject as any).pickCommandToRun("all");
+
+      // Queued while the first is still running: it waits behind it.
+      const second = longCommand("customers");
+      queue(second.command);
+      expect(second.run.started).toBe(false);
+
+      failProgress(new Error("progress failed"));
+      await expect(firstRun).rejects.toThrow("progress failed");
+
+      await waitFor(() => second.run.shown);
+      expect(second.run.started).toBe(true);
+      pty!.close();
+      await waitFor(() => second.run.finished);
+    });
+
+    it("opens a new terminal for the next command after it was closed", async () => {
+      await tasksTerminal.show(true);
+      const closed = jest.fn();
+      tasksTerminal.onDidClose(closed);
+
+      pty!.close();
+      await tasksTerminal.show(true);
+
+      expect(closed).toHaveBeenCalledTimes(1);
+      expect(createTerminal).toHaveBeenCalledTimes(2);
+    });
+  });
+
   describe("dbt Loom Integration", () => {
+    beforeEach(() => {
+      // Probes are shared per interpreter path across projects.
+      (DBTProject as any).dbtLoomProbes.clear();
+    });
+
     it("should check if dbt loom is installed", async () => {
       const pythonBridge = mockExecutionInfrastructure.createPythonBridge();
       (pythonBridge.ex as any).mockResolvedValue(undefined);
@@ -1652,7 +1896,7 @@ describe("DBTProject Test Suite", () => {
     // Spawning the probe's interpreter can fail outside `ex` (EBADARCH on a
     // wrong-architecture binary, EPERM, ENOEXEC): the constructor must record
     // "not installed" and must not leak an unhandled rejection.
-    const construct = () =>
+    const construct = (root = "/test/project") =>
       new DBTProject(
         mockPythonEnvironment,
         dbtProjectLogFactory as any,
@@ -1666,7 +1910,7 @@ describe("DBTProject Test Suite", () => {
         mockValidationProvider,
         mockAltimateAuthService,
         mockRunHistoryService,
-        vscode.Uri.file("/test/project"),
+        vscode.Uri.file(root),
         {},
         mockManifestChangedEmitter,
       );
@@ -1685,6 +1929,42 @@ describe("DBTProject Test Suite", () => {
       }
       return unhandled;
     };
+
+    it("probes once for the projects whose folders select the same interpreter", async () => {
+      const pythonBridge = mockExecutionInfrastructure.createPythonBridge();
+      (pythonBridge.ex as any).mockResolvedValue(undefined);
+      mockExecutionInfrastructure.createPythonBridge.mockClear();
+
+      construct();
+      construct();
+      construct();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(
+        mockExecutionInfrastructure.createPythonBridge,
+      ).toHaveBeenCalledTimes(1);
+
+      // A project whose folder selects another interpreter gets its own
+      // probe; the window's interpreter no longer decides.
+      const otherRoot = vscode.Uri.file("/other/project").fsPath;
+      const getPythonPath = jest.fn((root: string) =>
+        root === otherRoot ? "/venvs/other/bin/python" : "/usr/bin/python3",
+      );
+      Object.assign(mockPythonEnvironment, { getPythonPath });
+      construct();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(
+        mockExecutionInfrastructure.createPythonBridge,
+      ).toHaveBeenCalledTimes(1);
+      dbtProject = construct("/other/project");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(getPythonPath).toHaveBeenCalledWith(otherRoot);
+      expect(
+        mockExecutionInfrastructure.createPythonBridge,
+      ).toHaveBeenCalledTimes(2);
+      expect(
+        mockTelemetry.setTelemetryCustomAttribute,
+      ).toHaveBeenLastCalledWith("dbtLoomInstalled", "true");
+    });
 
     it("records dbt loom as not installed when the probe bridge cannot be spawned", async () => {
       mockExecutionInfrastructure.createPythonBridge.mockImplementationOnce(
@@ -2319,8 +2599,16 @@ describe("DBTProject Test Suite", () => {
       mockTelemetry.sendTelemetryEvent.mock.calls
         .filter((call) => call[0] === "projectRecheckRequested")
         .map((call) => (call[1] as { trigger: string }).trigger);
+    const requestsCovered = () =>
+      mockTelemetry.sendTelemetryEvent.mock.calls
+        .filter((call) => call[0] === "projectRecheckRequested")
+        .map((call) => (call[2] as { requests: number }).requests);
+    // A check runs once its window has passed.
+    const windowPassed = () => jest.advanceTimersByTime(RECHECK_WINDOW_MS);
 
     beforeEach(() => {
+      // `started` waits on setImmediate for the listeners to subscribe.
+      jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick"] });
       checkFailed = true;
       rebuildManifestDiagnostics = [];
       envChanged = undefined;
@@ -2348,22 +2636,79 @@ describe("DBTProject Test Suite", () => {
 
     afterEach(() => {
       delete (vscode.window as any).onDidEndTerminalShellExecution;
+      jest.useRealTimers();
     });
 
     it("re-parses a project whose check failed when the environment variables change", async () => {
       await started();
       envChanged!(undefined);
+      expect(mockProjectIntegration.reparseProject).not.toHaveBeenCalled();
 
+      windowPassed();
       expect(mockProjectIntegration.reparseProject).toHaveBeenCalledTimes(1);
       expect(requested()).toEqual(["envChange"]);
+      expect(requestsCovered()).toEqual([1]);
+    });
+
+    it("checks once, restarting dbt once, for a burst of changes in the same second", async () => {
+      await started();
+      for (let i = 0; i < 20; i++) {
+        envChanged!(i % 2 ? undefined : vscode.Uri.file("/test/workspace"));
+      }
+      ended("pip install dbt-core", 0);
+      jest.advanceTimersByTime(RECHECK_WINDOW_MS - 1);
+      expect(mockProjectIntegration.reparseProject).not.toHaveBeenCalled();
+
+      jest.advanceTimersByTime(1);
+      expect(mockProjectIntegration.reparseProject).toHaveBeenCalledTimes(1);
+      expect(requested()).toEqual(["envChange"]);
+      expect(requestsCovered()).toEqual([21]);
+
+      // A change after the window has run asks for a new check.
+      envChanged!(undefined);
+      windowPassed();
+      expect(mockProjectIntegration.reparseProject).toHaveBeenCalledTimes(2);
+      expect(requestsCovered()).toEqual([21, 1]);
+    });
+
+    it("keeps one window open from the first request, whatever arrives later", async () => {
+      await started();
+      envChanged!(undefined);
+      jest.advanceTimersByTime(RECHECK_WINDOW_MS - 1);
+      envChanged!(undefined);
+      jest.advanceTimersByTime(1);
+
+      expect(mockProjectIntegration.reparseProject).toHaveBeenCalledTimes(1);
+      expect(requestsCovered()).toEqual([2]);
+    });
+
+    it("skips the check when the project recovered within the window", async () => {
+      await started();
+      envChanged!(undefined);
+      checkFailed = false;
+      windowPassed();
+
+      expect(mockProjectIntegration.reparseProject).not.toHaveBeenCalled();
+      expect(requested()).toEqual([]);
+    });
+
+    it("drops a scheduled check when the project is disposed", async () => {
+      await started();
+      envChanged!(undefined);
+      await dbtProject.dispose();
+      windowPassed();
+
+      expect(mockProjectIntegration.reparseProject).not.toHaveBeenCalled();
     });
 
     it("re-parses for a .env change in the project's own workspace folder only", async () => {
       await started();
       envChanged!(vscode.Uri.file("/elsewhere"));
+      windowPassed();
       expect(mockProjectIntegration.reparseProject).not.toHaveBeenCalled();
 
       envChanged!(vscode.Uri.file("/test/workspace"));
+      windowPassed();
       expect(mockProjectIntegration.reparseProject).toHaveBeenCalledTimes(1);
     });
 
@@ -2378,6 +2723,7 @@ describe("DBTProject Test Suite", () => {
       ];
       await started();
       envChanged!(undefined);
+      windowPassed();
 
       expect(mockProjectIntegration.reparseProject).toHaveBeenCalledTimes(1);
     });
@@ -2387,6 +2733,7 @@ describe("DBTProject Test Suite", () => {
       await started();
       envChanged!(undefined);
       ended("pip install dbt-core", 0);
+      windowPassed();
 
       expect(mockProjectIntegration.reparseProject).not.toHaveBeenCalled();
       expect(requested()).toEqual([]);
@@ -2395,8 +2742,10 @@ describe("DBTProject Test Suite", () => {
     it("re-parses a project whose check failed after a package install in a terminal", async () => {
       await started();
       ended("pip install dbt-core", 0);
+      windowPassed();
       // Shell integration couldn't tell how it ended.
       ended("uv add dbt-duckdb", undefined);
+      windowPassed();
 
       expect(mockProjectIntegration.reparseProject).toHaveBeenCalledTimes(2);
       expect(requested()).toEqual(["terminalInstall", "terminalInstall"]);
@@ -2406,6 +2755,7 @@ describe("DBTProject Test Suite", () => {
       await started();
       ended("pip install dbt-cor", 1);
       ended("dbt run", 0);
+      windowPassed();
 
       expect(mockProjectIntegration.reparseProject).not.toHaveBeenCalled();
     });
@@ -2414,6 +2764,7 @@ describe("DBTProject Test Suite", () => {
       await started();
 
       expect(() => shellExecutionEnded!({ exitCode: 0 })).not.toThrow();
+      windowPassed();
       expect(mockProjectIntegration.reparseProject).not.toHaveBeenCalled();
     });
 
@@ -2421,6 +2772,7 @@ describe("DBTProject Test Suite", () => {
       delete (vscode.window as any).onDidEndTerminalShellExecution;
       await started();
       envChanged!(undefined);
+      windowPassed();
 
       expect(mockProjectIntegration.reparseProject).toHaveBeenCalledTimes(1);
     });
