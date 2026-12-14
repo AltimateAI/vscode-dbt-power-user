@@ -4,7 +4,6 @@ import { Dispatch, useCallback, useEffect } from "react";
 import {
   setAvailableExecutions,
   setCurrentUser,
-  setTenantInfo,
   setUsers,
   updateTheme,
 } from "./appSlice";
@@ -14,7 +13,6 @@ import {
   handleIncomingResponse,
 } from "./requestExecutor";
 import {
-  AppStateProps,
   IncomingMessageProps,
   IncomingSyncResponse,
   Themes,
@@ -90,20 +88,6 @@ const useListeners = (dispatch: Dispatch<UnknownAction>): void => {
       );
   };
 
-  const loadTenantInfo = () => {
-    executeRequestInSync("fetch", {
-      endpoint: "auth/tenant-info",
-      fetchArgs: { method: "GET" },
-    })
-      .then((data) => {
-        panelLogger.log("loadTenantInfo", data);
-        dispatch(setTenantInfo(data as AppStateProps["tenantInfo"]));
-      })
-      .catch((err) =>
-        panelLogger.error("error while fetching tenant info", err),
-      );
-  };
-
   useEffect(() => {
     window.addEventListener("message", onMesssage);
 
@@ -117,7 +101,6 @@ const useListeners = (dispatch: Dispatch<UnknownAction>): void => {
 
     loadUsersDetails();
     loadCurrentUser();
-    loadTenantInfo();
 
     themeObserver.observe(document.body, {
       attributes: true,

@@ -95,6 +95,7 @@ import { RunResultsEvent } from "./event/runResultsEvent";
 import { getDbtIntegrationMode } from "./integrationMode";
 import { isPackageInstall } from "./packageInstallCommand";
 import { isInFolder, PythonEnvironment } from "./pythonEnvironment";
+import { VSCodeDBTTerminal } from "./vscodeTerminal";
 
 /** Telemetry attribute: a dbt-loom config is present, in dbt Fusion mode. */
 const DBT_LOOM_CONFIGURED = "dbtLoomConfigured";
@@ -255,6 +256,8 @@ export class DBTProject implements Disposable {
     DBTCommandExecution[]
   >();
   private queueStates: Map<string, boolean> = new Map<string, boolean>();
+  /** The queued commands running now: closing "Tasks - dbt" aborts them. */
+  private runningCommands = new Set<AbortController>();
 
   constructor(
     @inject(PythonEnvironment)
@@ -294,12 +297,19 @@ export class DBTProject implements Disposable {
 
     this.dbtProjectLog = this.dbtProjectLogFactory(this.onProjectConfigChanged);
 
+    // Kill Terminal on "Tasks - dbt" stops the dbt commands it shows.
+    if (this.terminal instanceof VSCodeDBTTerminal) {
+      this.disposables.push(
+        this.terminal.onDidClose(() => this.stopQueuedCommands()),
+      );
+    }
+
     // Check if dbt loom is installed for telemetry (only for core integration)
     const dbtIntegrationMode = getDbtIntegrationMode();
     this.dbtIntegrationMode = dbtIntegrationMode;
 
     if (dbtIntegrationMode === "core") {
-      this.isDbtLoomInstalled()
+      this.dbtLoomInstalled()
         .then((isInstalled) => {
           this.telemetry.setTelemetryCustomAttribute(
             "dbtLoomInstalled",
@@ -508,6 +518,25 @@ export class DBTProject implements Disposable {
           err,
         );
       });
+  }
+
+  /**
+   * The dbt-loom probe's answer for each interpreter path. It depends only on
+   * the interpreter (the one selected for the project's workspace folder), so
+   * projects that share one share a single probe.
+   */
+  private static dbtLoomProbes = new Map<string, Promise<boolean>>();
+
+  // Async: reading the interpreter before it is resolved throws, and that
+  // must reach the caller's catch as a rejection.
+  private async dbtLoomInstalled(): Promise<boolean> {
+    const interpreter = this.getPythonPath() ?? "";
+    let probe = DBTProject.dbtLoomProbes.get(interpreter);
+    if (probe === undefined) {
+      probe = this.isDbtLoomInstalled();
+      DBTProject.dbtLoomProbes.set(interpreter, probe);
+    }
+    return probe;
   }
 
   // A terminal command ended: one that installed or removed packages, and
@@ -2994,27 +3023,60 @@ export class DBTProject implements Disposable {
         }
       };
 
-      if (showProgress) {
-        await window.withProgress(
-          {
-            location: focus
-              ? ProgressLocation.Notification
-              : ProgressLocation.Window,
-            cancellable: true,
-            title: statusMessage,
-          },
-          async (_, token) => {
-            const abortController = new AbortController();
-            token.onCancellationRequested(() => abortController.abort());
-            await commandExecution(abortController.signal);
-          },
-        );
-      } else {
-        await commandExecution();
+      // Aborted by Cancel on the progress notification, or by closing
+      // "Tasks - dbt".
+      const abortController = new AbortController();
+      this.runningCommands.add(abortController);
+      try {
+        if (showProgress) {
+          await window.withProgress(
+            {
+              location: focus
+                ? ProgressLocation.Notification
+                : ProgressLocation.Window,
+              cancellable: true,
+              title: statusMessage,
+            },
+            async (_, token) => {
+              token.onCancellationRequested(() => abortController.abort());
+              await commandExecution(abortController.signal);
+            },
+          );
+        } else {
+          await commandExecution(abortController.signal);
+        }
+      } finally {
+        this.runningCommands.delete(abortController);
+        // Even when showing the progress throws, the queue moves on to the
+        // commands already waiting in it.
+        this.queueStates.set(queueName, false);
+        this.pickCommandToRun(queueName);
       }
-      this.queueStates.set(queueName, false);
-      this.pickCommandToRun(queueName);
     }
+  }
+
+  /**
+   * The user closed "Tasks - dbt": stop the running commands, as Cancel does,
+   * and drop the ones queued behind them.
+   */
+  private stopQueuedCommands(): void {
+    const running = [...this.runningCommands].filter(
+      (controller) => !controller.signal.aborted,
+    );
+    let queued = 0;
+    for (const queue of this.queues.values()) {
+      queued += queue.length;
+      queue.length = 0;
+    }
+    if (running.length === 0 && queued === 0) {
+      return;
+    }
+    running.forEach((controller) => controller.abort());
+    this.telemetry.sendTelemetryEvent(
+      "dbtCommandsStoppedByTerminalClose",
+      {},
+      { running: running.length, queued },
+    );
   }
 
   private getCurrentProjectIntegration(): DBTProjectIntegration {

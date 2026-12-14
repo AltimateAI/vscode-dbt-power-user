@@ -38,6 +38,8 @@ import { extendErrorWithSupportLinks } from "../utils";
 import { getNonce } from "./webviewNonce";
 import path = require("path");
 
+const TENANT_INFO_ENDPOINT = "auth/tenant-info";
+
 export type UpdateConfigProps = {
   key: string;
   value: string | boolean | number;
@@ -366,13 +368,21 @@ export class AltimateWebviewProvider implements WebviewViewProvider {
           this.handleSyncRequestFromWebview(
             syncRequestId,
             () => {
+              // Tenant info only tailors a panel, so without an API key the
+              // panel gets none rather than a credentials error.
+              if (
+                params.endpoint === TENANT_INFO_ENDPOINT &&
+                !this.altimateAuthService.isAuthenticated()
+              ) {
+                return null;
+              }
               return this.altimateRequest.fetch(
                 params.endpoint as string,
                 params.fetchArgs as Record<string, unknown>,
               );
             },
             command,
-            params.endpoint === "auth/tenant-info" ? false : true,
+            params.endpoint === TENANT_INFO_ENDPOINT ? false : true,
             from,
           );
           break;
