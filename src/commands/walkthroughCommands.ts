@@ -206,7 +206,7 @@ export class WalkthroughCommands {
 
           // Initialize after installation
           await this.dbtProjectContainer.detectDBT();
-          this.dbtProjectContainer.initialize();
+          this.dbtProjectContainer.initialize("dbtInstall");
         } catch (err) {
           error = err;
           this.telemetry.sendTelemetryError("installDbtFusionError", err, {
@@ -266,7 +266,7 @@ export class WalkthroughCommands {
             throw new Error(stderr);
           }
           await this.dbtProjectContainer.detectDBT();
-          this.dbtProjectContainer.initialize();
+          this.dbtProjectContainer.initialize("dbtInstall");
         } catch (err) {
           error = err;
           this.telemetry.sendTelemetryError(
@@ -367,7 +367,7 @@ export class WalkthroughCommands {
         try {
           await this.runPipInstall(pythonPath, installArgs);
           await this.dbtProjectContainer.detectDBT();
-          this.dbtProjectContainer.initialize();
+          this.dbtProjectContainer.initialize("dbtInstall");
         } catch (err) {
           error = err;
           this.telemetry.sendTelemetryError(
@@ -519,7 +519,7 @@ export class WalkthroughCommands {
           await config.update("dbtPythonPathOverride", venvPython);
           overrideUpdated = true;
           await this.dbtProjectContainer.detectDBT();
-          this.dbtProjectContainer.initialize();
+          this.dbtProjectContainer.initialize("dbtInstall");
         } catch (err) {
           // Don't leave the workspace pointing at a half-set interpreter if a
           // later step failed; restore the previous override.
@@ -570,7 +570,7 @@ export class WalkthroughCommands {
             "--break-system-packages",
           ]);
           await this.dbtProjectContainer.detectDBT();
-          this.dbtProjectContainer.initialize();
+          this.dbtProjectContainer.initialize("dbtInstall");
         } catch (err) {
           error = err;
           this.telemetry.sendTelemetryError(

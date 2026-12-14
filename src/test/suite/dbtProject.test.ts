@@ -2488,6 +2488,206 @@ describe("DBTProject Test Suite", () => {
       expect(mockProjectIntegration.reparseProject).not.toHaveBeenCalled();
     });
 
+    describe("with the environment variables it last checked with", () => {
+      let environment: Record<string, string>;
+
+      beforeEach(() => {
+        environment = { DBT_SCHEMA: "dev" };
+        (mockPythonEnvironment as any).getEnvironmentVariables = jest.fn(
+          () => ({ ...environment }),
+        );
+      });
+
+      it("skips a change that leaves every value as it was", async () => {
+        await started();
+        // The first one is checked: nothing to compare it with yet.
+        envChanged!(undefined);
+        windowPassed();
+        expect(mockProjectIntegration.reparseProject).toHaveBeenCalledTimes(1);
+
+        envChanged!(undefined);
+        windowPassed();
+        envChanged!(vscode.Uri.file("/test/workspace"));
+        windowPassed();
+
+        expect(mockProjectIntegration.reparseProject).toHaveBeenCalledTimes(1);
+        expect(requested()).toEqual(["envChange"]);
+      });
+
+      it("checks again once a value is changed, added or removed", async () => {
+        await started();
+        envChanged!(undefined);
+        windowPassed();
+
+        environment = { DBT_SCHEMA: "prod" };
+        envChanged!(undefined);
+        windowPassed();
+        environment = { DBT_SCHEMA: "prod", DBT_USER: "me" };
+        envChanged!(undefined);
+        windowPassed();
+        environment = { DBT_USER: "me" };
+        envChanged!(undefined);
+        windowPassed();
+
+        expect(mockProjectIntegration.reparseProject).toHaveBeenCalledTimes(4);
+      });
+
+      it("checks a change made while the project had no error, once it has one", async () => {
+        await started();
+        envChanged!(undefined);
+        windowPassed();
+
+        checkFailed = false;
+        environment = { DBT_SCHEMA: "prod" };
+        envChanged!(undefined);
+        windowPassed();
+        checkFailed = true;
+        envChanged!(undefined);
+        windowPassed();
+
+        expect(mockProjectIntegration.reparseProject).toHaveBeenCalledTimes(2);
+      });
+
+      it("checks after every package install, whatever the values", async () => {
+        await started();
+        envChanged!(undefined);
+        windowPassed();
+        ended("pip install dbt-core", 0);
+        windowPassed();
+
+        expect(requested()).toEqual(["envChange", "terminalInstall"]);
+      });
+    });
+
+    describe("projectCheckFailed", () => {
+      const failures = () =>
+        mockTelemetry.sendTelemetryEvent.mock.calls
+          .filter((call) => call[0] === "projectCheckFailed")
+          .map((call) => call[1]);
+      const settled = () => new Promise((resolve) => setImmediate(resolve));
+      const showError = (message: string) => {
+        rebuildManifestDiagnostics = [
+          { message, severity: "error", category: "manifest-rebuild" },
+        ];
+      };
+
+      it("is sent when the project still fails after the check, with what asked for it", async () => {
+        await started();
+        showError("Env var required but not provided: 'DBT_SCHEMA'");
+        envChanged!(undefined);
+        windowPassed();
+        expect(failures()).toEqual([]);
+
+        await settled();
+        expect(failures()).toEqual([
+          {
+            trigger: "envChange",
+            errorPhase: "startup",
+            errorKind: "env_var",
+            diagnosticCategory: "manifest-rebuild",
+          },
+        ]);
+      });
+
+      it("is sent once per trigger and kind of error", async () => {
+        await started();
+        showError("Env var required but not provided: 'DBT_SCHEMA'");
+        for (let i = 0; i < 3; i++) {
+          envChanged!(undefined);
+          windowPassed();
+          await settled();
+        }
+        ended("pip install dbt-core", 0);
+        windowPassed();
+        await settled();
+        showError("Could not find profile named 'jaffle'");
+        ended("pip install dbt-core", 0);
+        windowPassed();
+        await settled();
+
+        expect(mockProjectIntegration.reparseProject).toHaveBeenCalledTimes(5);
+        expect(
+          failures().map((properties: any) => [
+            properties.trigger,
+            properties.errorKind,
+          ]),
+        ).toEqual([
+          ["envChange", "env_var"],
+          ["terminalInstall", "env_var"],
+          ["terminalInstall", "profile"],
+        ]);
+      });
+
+      it("isn't sent when the check passes, and the pass says what asked for it", async () => {
+        await started();
+        const onDiagnostics = mockProjectIntegration.on.mock.calls.find(
+          (call: any) =>
+            call[0] === DBTProjectIntegrationAdapterEvents.DIAGNOSTICS_CHANGED,
+        )![1] as () => void;
+        onDiagnostics();
+        mockProjectIntegration.reparseProject = jest.fn(async () => {
+          checkFailed = false;
+          onDiagnostics();
+        });
+        envChanged!(undefined);
+        windowPassed();
+        await settled();
+
+        expect(failures()).toEqual([]);
+        expect(
+          mockTelemetry.sendTelemetryEvent.mock.calls
+            .filter((call) => call[0] === "projectCheckPassed")
+            .map((call) => (call[1] as { trigger?: string }).trigger),
+        ).toEqual(["envChange"]);
+      });
+    });
+
+    describe("restart", () => {
+      let order: string[];
+
+      beforeEach(() => {
+        order = [];
+        (mockProjectIntegration as any).restartPythonBridge = jest.fn(() => {
+          order.push("restartPythonBridge");
+        });
+        mockProjectIntegration.initialize = jest.fn(async () => {
+          order.push("initialize");
+        });
+      });
+
+      it("starts a new dbt process, then initializes the project on it", async () => {
+        await started();
+        await dbtProject.restart("dbtInstall");
+
+        expect(order).toEqual(["restartPythonBridge", "initialize"]);
+      });
+
+      it("leaves the running process alone in a plain initialize", async () => {
+        await started();
+        await dbtProject.initialize();
+
+        expect(order).toEqual(["initialize"]);
+      });
+
+      it("only initializes an integration that keeps no process", async () => {
+        delete (mockProjectIntegration as any).restartPythonBridge;
+        await started();
+        await dbtProject.restart("dbtInstall");
+
+        expect(order).toEqual(["initialize"]);
+      });
+
+      it("reports a project that still fails afterwards", async () => {
+        await started();
+        await dbtProject.restart("dbtInstall");
+
+        expect(mockTelemetry.sendTelemetryEvent).toHaveBeenCalledWith(
+          "projectCheckFailed",
+          expect.objectContaining({ trigger: "dbtInstall" }),
+        );
+      });
+    });
+
     it("starts without the terminal event in an editor that has none", async () => {
       delete (vscode.window as any).onDidEndTerminalShellExecution;
       await started();
