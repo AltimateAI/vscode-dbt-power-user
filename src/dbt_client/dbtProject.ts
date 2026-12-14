@@ -97,6 +97,15 @@ import { isInFolder, PythonEnvironment } from "./pythonEnvironment";
 /** Telemetry attribute: a dbt-loom config is present, in dbt Fusion mode. */
 const DBT_LOOM_CONFIGURED = "dbtLoomConfigured";
 
+/** What asked for a project check after a change outside the project. */
+type RecheckTrigger = "envChange" | "terminalInstall";
+
+/**
+ * How long a check after a change outside the project waits for more
+ * requests to join it, counted from the first request.
+ */
+export const RECHECK_WINDOW_MS = 2000;
+
 interface FileNameTemplateMap {
   [key: string]: string;
 }
@@ -185,6 +194,13 @@ export class DBTProject implements Disposable {
     errorPhase: ProjectErrorPhase;
     errorKind: string;
     diagnosticCategory: string;
+  };
+  // The check recheckAfter scheduled and has not run yet: what first asked
+  // for it and how many requests it covers.
+  private pendingRecheck?: {
+    trigger: RecheckTrigger;
+    requests: number;
+    timer: ReturnType<typeof setTimeout>;
   };
 
   private _onProjectConfigChanged =
@@ -497,14 +513,13 @@ export class DBTProject implements Disposable {
    * Checks the project again, restarting dbt's process, after a change it reads
    * only as it starts (the environment variables, the installed packages) and
    * no watcher sees. Only while the project shows an error; a change for
-   * another workspace folder is skipped. Never throws.
+   * another workspace folder is skipped. One change can arrive as a burst of
+   * notifications, so requests within RECHECK_WINDOW_MS of the first one give
+   * a single check at the end of that window. Never throws.
    */
-  private recheckAfter(
-    trigger: "envChange" | "terminalInstall",
-    folder?: Uri,
-  ): void {
+  private recheckAfter(trigger: RecheckTrigger, folder?: Uri): void {
     try {
-      if (!this.isProjectCheckFailed() && !this.getBlockingDiagnostic()) {
+      if (!this.needsRecheck()) {
         return;
       }
       if (
@@ -514,9 +529,37 @@ export class DBTProject implements Disposable {
       ) {
         return;
       }
-      this.telemetry.sendTelemetryEvent("projectRecheckRequested", {
+      if (this.pendingRecheck) {
+        this.pendingRecheck.requests += 1;
+        return;
+      }
+      this.pendingRecheck = {
         trigger,
-      });
+        requests: 1,
+        timer: setTimeout(() => this.recheckNow(), RECHECK_WINDOW_MS),
+      };
+    } catch (error) {
+      this.terminal.debug(
+        "dbtProject:recheckAfter",
+        "Could not check the project again",
+        error,
+      );
+    }
+  }
+
+  /** Runs the check that recheckAfter scheduled, if the project still shows an error. Never throws. */
+  private recheckNow(): void {
+    const pending = this.pendingRecheck;
+    this.pendingRecheck = undefined;
+    try {
+      if (!pending || !this.needsRecheck()) {
+        return;
+      }
+      this.telemetry.sendTelemetryEvent(
+        "projectRecheckRequested",
+        { trigger: pending.trigger },
+        { requests: pending.requests },
+      );
       this.reparseProject().catch((error) =>
         this.terminal.debug(
           "dbtProject:recheckAfter",
@@ -531,6 +574,10 @@ export class DBTProject implements Disposable {
         error,
       );
     }
+  }
+
+  private needsRecheck(): boolean {
+    return this.isProjectCheckFailed() || !!this.getBlockingDiagnostic();
   }
 
   /**
@@ -2311,6 +2358,10 @@ export class DBTProject implements Disposable {
   }
 
   async dispose() {
+    if (this.pendingRecheck) {
+      clearTimeout(this.pendingRecheck.timer);
+      this.pendingRecheck = undefined;
+    }
     while (this.disposables.length) {
       const x = this.disposables.pop();
       if (x) {
