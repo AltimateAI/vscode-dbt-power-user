@@ -38,6 +38,7 @@ import {
   handleExecutionsExhausted,
   updateCachedAvailableExecutions,
 } from "./services/creditsService";
+import { showDipprMigrationNotice } from "./services/dipprMigrationNotice";
 import { StatusBars } from "./statusbar";
 import { TelemetryService } from "./telemetry";
 import { TelemetryEvents } from "./telemetry/events";
@@ -370,6 +371,10 @@ export class DBTPowerUserExtension implements Disposable {
       // Fetch credits balance if user is authenticated (failures are silently ignored)
       if (this.altimateAuthService.isAuthenticated()) {
         void fetchAndCacheCredits(this.altimateRequest);
+        void showDipprMigrationNotice(
+          this.altimateRequest,
+          context.globalState,
+        );
       }
       // Keep the cached credits balance live: the backend sets an
       // `X-Credits-Remaining` header on every response, so each action updates
