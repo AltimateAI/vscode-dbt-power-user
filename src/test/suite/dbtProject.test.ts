@@ -205,6 +205,10 @@ describe("DBTProject Test Suite", () => {
     mockPythonEnvironment = {
       pythonExtensionAvailable: true,
       pythonPath: "/usr/bin/python3",
+      // Every folder selects the window's interpreter unless a test says otherwise.
+      getPythonPath: jest.fn(function (this: { pythonPath: string }) {
+        return this.pythonPath;
+      }),
       initialize: jest.fn(() => Promise.resolve()),
       showInterpreterNotFound: jest.fn(() => Promise.resolve()),
       onPythonEnvironmentChanged: jest.fn().mockReturnValue({
@@ -1617,6 +1621,11 @@ describe("DBTProject Test Suite", () => {
   });
 
   describe("dbt Loom Integration", () => {
+    beforeEach(() => {
+      // Probes are shared per interpreter path across projects.
+      (DBTProject as any).dbtLoomProbes.clear();
+    });
+
     it("should check if dbt loom is installed", async () => {
       const pythonBridge = mockExecutionInfrastructure.createPythonBridge();
       (pythonBridge.ex as any).mockResolvedValue(undefined);
@@ -1652,7 +1661,7 @@ describe("DBTProject Test Suite", () => {
     // Spawning the probe's interpreter can fail outside `ex` (EBADARCH on a
     // wrong-architecture binary, EPERM, ENOEXEC): the constructor must record
     // "not installed" and must not leak an unhandled rejection.
-    const construct = () =>
+    const construct = (root = "/test/project") =>
       new DBTProject(
         mockPythonEnvironment,
         dbtProjectLogFactory as any,
@@ -1666,7 +1675,7 @@ describe("DBTProject Test Suite", () => {
         mockValidationProvider,
         mockAltimateAuthService,
         mockRunHistoryService,
-        vscode.Uri.file("/test/project"),
+        vscode.Uri.file(root),
         {},
         mockManifestChangedEmitter,
       );
@@ -1685,6 +1694,42 @@ describe("DBTProject Test Suite", () => {
       }
       return unhandled;
     };
+
+    it("probes once for the projects whose folders select the same interpreter", async () => {
+      const pythonBridge = mockExecutionInfrastructure.createPythonBridge();
+      (pythonBridge.ex as any).mockResolvedValue(undefined);
+      mockExecutionInfrastructure.createPythonBridge.mockClear();
+
+      construct();
+      construct();
+      construct();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(
+        mockExecutionInfrastructure.createPythonBridge,
+      ).toHaveBeenCalledTimes(1);
+
+      // A project whose folder selects another interpreter gets its own
+      // probe; the window's interpreter no longer decides.
+      const otherRoot = vscode.Uri.file("/other/project").fsPath;
+      const getPythonPath = jest.fn((root: string) =>
+        root === otherRoot ? "/venvs/other/bin/python" : "/usr/bin/python3",
+      );
+      Object.assign(mockPythonEnvironment, { getPythonPath });
+      construct();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(
+        mockExecutionInfrastructure.createPythonBridge,
+      ).toHaveBeenCalledTimes(1);
+      dbtProject = construct("/other/project");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(getPythonPath).toHaveBeenCalledWith(otherRoot);
+      expect(
+        mockExecutionInfrastructure.createPythonBridge,
+      ).toHaveBeenCalledTimes(2);
+      expect(
+        mockTelemetry.setTelemetryCustomAttribute,
+      ).toHaveBeenLastCalledWith("dbtLoomInstalled", "true");
+    });
 
     it("records dbt loom as not installed when the probe bridge cannot be spawned", async () => {
       mockExecutionInfrastructure.createPythonBridge.mockImplementationOnce(
