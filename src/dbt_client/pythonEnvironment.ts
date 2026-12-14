@@ -698,6 +698,7 @@ export class PythonEnvironment {
     const candidates = await this.fallbackCandidates(
       selected,
       this.rememberedInterpreter?.(),
+      folder,
     );
     const [own, first] = await Promise.all([
       this.mayRun(selected) ? this.probeInterpreter(selected, env) : undefined,
@@ -795,11 +796,12 @@ export class PythonEnvironment {
   private async fallbackCandidates(
     missing: string,
     remembered?: string,
+    folder?: WorkspaceFolder,
   ): Promise<{ command: string; source: FallbackSource }[]> {
     const folders = (workspace.workspaceFolders ?? []).map(
       (folder) => folder.uri.fsPath,
     );
-    const defaultInterpreter = this.defaultInterpreterPath();
+    const defaultInterpreter = this.defaultInterpreterPath(folder);
     const candidates: { command: string; source: FallbackSource }[] = [
       ...(remembered
         ? [{ command: remembered, source: "remembered" as const }]
@@ -824,13 +826,15 @@ export class PythonEnvironment {
     );
   }
 
-  /** `python.defaultInterpreterPath`, when it names an interpreter file that exists. */
-  private defaultInterpreterPath(): string | undefined {
+  /** `python.defaultInterpreterPath`, as `folder` sees it when one is given,
+   * when it names an interpreter file that exists. */
+  private defaultInterpreterPath(folder?: WorkspaceFolder): string | undefined {
     const value = this.substituteSettingsVariables(
       workspace
-        .getConfiguration("python")
+        .getConfiguration("python", folder?.uri)
         .get<string>("defaultInterpreterPath", ""),
-      this.getEnvironmentVariables(),
+      this.getEnvironmentVariables(folder),
+      folder,
     );
     return value && isInterpreterPath(value) && existsSync(value)
       ? value

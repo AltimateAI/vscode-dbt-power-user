@@ -175,6 +175,33 @@ describe("another Python with dbt", () => {
       });
     });
 
+    it("reads the default interpreter of the project's own folder in a window with several", async () => {
+      const second = join(dir, "second");
+      const inSecond = file(second, "custom", "python");
+      const folder = { uri: Uri.file(second), name: "second", index: 1 };
+      mockWorkspace.workspaceFolders = [
+        ...(mockWorkspace.workspaceFolders as unknown[]),
+        folder,
+      ];
+      (workspace.getWorkspaceFolder as jest.Mock).mockReturnValueOnce(folder);
+      (workspace.getConfiguration as jest.Mock).mockImplementation(((
+        _section: string,
+        scope?: Uri,
+      ) => ({
+        get: (key: string, fallback?: unknown) =>
+          key === "defaultInterpreterPath" && scope?.fsPath === second
+            ? "${workspaceFolder}/custom/python"
+            : fallback,
+      })) as never);
+      withDbt = { [inSecond]: {} };
+      const python = await environment();
+
+      await expect(python.findPythonWithDbt(second)).resolves.toMatchObject({
+        source: "defaultInterpreterPath",
+        found: { path: inSecond },
+      });
+    });
+
     it("names no environment for a Python that is in none", async () => {
       const executable = file(dir, "usr", "bin", "python3");
       withDbt = { python3: { executable } };
