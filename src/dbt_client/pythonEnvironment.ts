@@ -755,6 +755,17 @@ export class PythonEnvironment {
     await environments.updateActiveEnvironmentPath(path, folder);
   }
 
+  /** Whether `interpreter` imports dbt; one that may not be run doesn't. */
+  async importsDbt(interpreter: string): Promise<boolean> {
+    return (
+      this.mayRun(interpreter) &&
+      (await this.probeInterpreter(
+        interpreter,
+        this.getEnvironmentVariables(),
+      )) !== undefined
+    );
+  }
+
   /** Whether `dbt.dbtPythonPathOverride` gives the interpreter for `folder`. */
   private overrideInUse(folder: WorkspaceFolder | undefined): boolean {
     const override = this.getResolvedConfigValue(

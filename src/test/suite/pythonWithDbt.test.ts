@@ -278,6 +278,19 @@ describe("another Python with dbt", () => {
     });
   });
 
+  it("says whether an interpreter imports dbt, without running an untrusted workspace's", async () => {
+    const inWorkspace = venv(root);
+    withDbt = { [inWorkspace]: {} };
+    const python = await environment();
+
+    await expect(python.importsDbt(inWorkspace)).resolves.toBe(true);
+    await expect(python.importsDbt(selected)).resolves.toBe(false);
+    execFile.mockClear();
+    mockWorkspace.isTrusted = false;
+    await expect(python.importsDbt(inWorkspace)).resolves.toBe(false);
+    expect(execFile).not.toHaveBeenCalled();
+  });
+
   describe("selecting it", () => {
     let other: string;
     beforeEach(() => {

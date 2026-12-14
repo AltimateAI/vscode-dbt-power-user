@@ -548,6 +548,8 @@ export class IntegrationModeService {
   private disposed = false;
   /** Writing the record in the user's home failed in this window: not tried again. */
   private dbtCoreRecordFailed = false;
+  /** The interpreters that imported dbt in this window, each asked once. */
+  private readonly pythonsWithDbt = new Set<string>();
 
   constructor(
     private pythonEnvironment: PythonEnvironment,
@@ -956,8 +958,9 @@ export class IntegrationModeService {
    * and profile and in the user's home, so other windows aren't switched for
    * `DBT_CORE_RECENT_MS`, and stops this window's trial, which dbt Core
    * working makes moot. Each record is written at most once an hour.
-   * `pythonPath`, the interpreter it ran on, is kept in globalState only and
-   * written whenever it changes. A bare command names no one interpreter.
+   * `pythonPath`, the interpreter selected now, is kept in globalState only and
+   * written whenever it changes, once it has imported dbt: a parse can end on
+   * the interpreter selected before it. A bare command names no one interpreter.
    */
   async dbtCoreWorked(pythonPath?: string): Promise<void> {
     this.trial?.controller.abort();
@@ -976,13 +979,24 @@ export class IntegrationModeService {
       if (
         pythonPath &&
         path.isAbsolute(pythonPath) &&
-        this.globalState?.get<unknown>(DBT_CORE_PYTHON_KEY) !== pythonPath
+        this.globalState?.get<unknown>(DBT_CORE_PYTHON_KEY) !== pythonPath &&
+        (await this.importsDbt(pythonPath))
       ) {
         await this.globalState?.update(DBT_CORE_PYTHON_KEY, pythonPath);
       }
     } finally {
       await inHome;
     }
+  }
+
+  private async importsDbt(pythonPath: string): Promise<boolean> {
+    if (
+      !this.pythonsWithDbt.has(pythonPath) &&
+      (await this.pythonEnvironment.importsDbt(pythonPath))
+    ) {
+      this.pythonsWithDbt.add(pythonPath);
+    }
+    return this.pythonsWithDbt.has(pythonPath);
   }
 
   /**

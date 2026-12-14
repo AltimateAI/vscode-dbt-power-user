@@ -277,24 +277,21 @@ describe("activate records dbt Core working from a dbt Core mode window", () => 
     },
   );
 
-  it("gives the interpreter of the project that worked, and none while it shows an error", async () => {
+  it("gives the interpreter of the project that worked, and none when it can't be read", async () => {
     const { listeners, integrationModeService } = await activateIn("core");
-    const rebuilt = (blocking?: { message: string }) =>
+    const rebuilt = (getPythonPath: () => string) =>
       listeners[0]({
-        project: {
-          getDBTVersion: () => [1, 9, 0],
-          getBlockingDiagnostic: () => blocking,
-          getPythonPath: () => "/ws/b/.venv/bin/python",
-        },
+        project: { getDBTVersion: () => [1, 9, 0], getPythonPath },
         inProgress: false,
       } as Rebuild);
 
-    // The version is still the one read on the interpreter selected before.
-    rebuilt({ message: "No module named 'dbt'" });
+    rebuilt(() => {
+      throw new Error("no interpreter yet");
+    });
     expect(integrationModeService.dbtCoreWorked).toHaveBeenLastCalledWith(
       undefined,
     );
-    rebuilt();
+    rebuilt(() => "/ws/b/.venv/bin/python");
     expect(integrationModeService.dbtCoreWorked).toHaveBeenLastCalledWith(
       "/ws/b/.venv/bin/python",
     );

@@ -85,19 +85,12 @@ function dbtMajorVersion(project: {
   }
 }
 
-/**
- * The interpreter dbt runs on for a project that shows no error. With an
- * error, the dbt version the project gives can be from the interpreter that
- * was selected before.
- */
-function workingInterpreter(project: {
-  getBlockingDiagnostic(): unknown;
+/** The interpreter selected for a project; reading it can throw. */
+function selectedInterpreter(project: {
   getPythonPath(): string | undefined;
 }): string | undefined {
   try {
-    return project.getBlockingDiagnostic()
-      ? undefined
-      : project.getPythonPath();
+    return project.getPythonPath();
   } catch {
     return undefined;
   }
@@ -310,7 +303,7 @@ export class DBTPowerUserExtension implements Disposable {
             ({ project, inProgress }) => {
               if (!inProgress && dbtMajorVersion(project) === 1) {
                 void this.integrationModeService
-                  .dbtCoreWorked(workingInterpreter(project))
+                  .dbtCoreWorked(selectedInterpreter(project))
                   .catch((error) =>
                     this.telemetry.sendTelemetryError(
                       "dbtIntegrationDbtCoreWorkedError",
