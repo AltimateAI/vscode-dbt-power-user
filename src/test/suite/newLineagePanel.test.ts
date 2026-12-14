@@ -2782,6 +2782,85 @@ describe("NewLineagePanel — another Python with dbt", () => {
     );
   });
 
+  describe("over an out-of-date graph", () => {
+    const banners = () =>
+      (postMessage.mock.calls as [{ command: string; args: any }][]).map(
+        ([{ command, args }]) =>
+          command === "render" ? args.lineageBanner : args.banner,
+      );
+    const buttons = () =>
+      banners().map((banner) => banner.actions.map((action: any) => action.id));
+    const pressNotice = () =>
+      (panel as any).handleCommand({
+        command: "lineageBannerAction",
+        args: { action: "usePython" },
+      });
+
+    beforeEach(() => {
+      (panel as any).queryManifestService.getEventByCurrentProject = () => ({
+        event: {
+          nodeMetaMap: {
+            lookupByBaseName: () => ({ unique_id: "model.p.orders" }),
+            nodes: () => [],
+          },
+          functionMetaMap: new Map(),
+          staleManifest: { manifestPath: "/ws/target/manifest.json" },
+        },
+      });
+      (panel as any).dbtLineageService = {
+        createTable: () => ({ table: "model.p.orders" }),
+      };
+      (panel as any).validationProvider = { isAuthenticated: () => false };
+      (window as any).activeTextEditor = {
+        document: {
+          fileName: "/ws/models/orders.sql",
+          uri: { path: "/ws/models/orders.sql" },
+        },
+      };
+    });
+
+    afterEach(() => {
+      (window as any).activeTextEditor = undefined;
+      clearInterval((panel as any).ageTimer);
+    });
+
+    it("adds the button to the notice when one is found, and selects it", async () => {
+      draw();
+      expect(buttons()).toEqual([["showProblems"]]);
+
+      await flush();
+      expect(buttons()).toEqual([
+        ["showProblems"],
+        ["usePython", "showProblems"],
+      ]);
+      expect(findPythonWithDbt.mock.calls).toEqual([["/ws"]]);
+
+      await pressNotice();
+      expect(usePythonWithDbt.mock.calls).toEqual([["/ws", FOUND.path]]);
+      expect(events("lineageAction")).toEqual([
+        { kind: "stale-graph-startup", action: "usePython", from: "banner" },
+      ]);
+    });
+
+    it("searches again, without the button, when dbt is detected", async () => {
+      draw();
+      await flush();
+      verified({ inProgress: false });
+      expect(buttons().pop()).toEqual(["showProblems"]);
+      await flush();
+      expect(buttons().pop()).toEqual(["usePython", "showProblems"]);
+      expect(findPythonWithDbt).toHaveBeenCalledTimes(2);
+    });
+
+    it("doesn't search under another error", async () => {
+      blocking = { message: "No module named 'agate'", category: "x" };
+      draw();
+      await flush();
+      expect(buttons()).toEqual([["showProblems"]]);
+      expect(findPythonWithDbt).not.toHaveBeenCalled();
+    });
+  });
+
   it("selects nothing when the card offers none", async () => {
     draw();
     await press();

@@ -104,6 +104,27 @@ describe("staleGraphBanner", () => {
     ]);
   });
 
+  it("offers another Python with dbt first, and says where it is", () => {
+    const noDbt = "dbt not found. Please install dbt to use this extension.";
+    const banner = staleGraphBanner({
+      ...input(true, noDbt, true),
+      pythonWithDbt: {
+        path: "/ws/.venv/bin/python",
+        environment: ".venv",
+        pythonVersion: "3.12",
+        dbtVersion: "1.11.2",
+      },
+    });
+    expect(banner?.actions).toEqual([
+      { id: "usePython", label: "Use .venv (Python 3.12, dbt 1.11)" },
+      { id: "showProblems", label: "Show all problems" },
+      { id: "tryAgain", label: "Try again" },
+    ]);
+    expect(banner?.detail).toBe(
+      `dbt can't parse the project right now: ${noDbt} dbt is already installed in /ws/.venv/bin/python.`,
+    );
+  });
+
   it("hides Try again while the re-parse command isn't registered", () => {
     const banner = staleGraphBanner({
       ...input(true, MISSING_REF, false),

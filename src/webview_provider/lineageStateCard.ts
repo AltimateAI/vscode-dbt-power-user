@@ -1,6 +1,11 @@
 import * as path from "path";
 import { PythonWithDbt } from "../dbt_client/pythonEnvironment";
-import { openFileAction, summarizeDbtError } from "./lineageStaleGraph";
+import {
+  foundIn,
+  openFileAction,
+  summarizeDbtError,
+  usePythonAction,
+} from "./lineageStaleGraph";
 import { classifyLineageError } from "./lineageTelemetry";
 
 // The card the lineage panel shows when an error stops it from drawing a graph:
@@ -237,11 +242,9 @@ export function lineageCard(input: LineageCardInput): LineageCard {
     case "dbt-not-found":
       return copy(
         "dbt isn't installed in the selected Python environment",
-        `Power User looks for dbt in ${python}. Pick the environment where dbt is installed, or install dbt into this one.${other ? ` dbt is already installed in ${other.path}.` : ""}`,
+        `Power User looks for dbt in ${python}. Pick the environment where dbt is installed, or install dbt into this one.${other ? ` ${foundIn(other)}` : ""}`,
         [
-          ...(other
-            ? [{ id: "usePython" as const, label: usePythonLabel(other) }]
-            : []),
+          ...(other ? [usePythonAction(other)] : []),
           SELECT_INTERPRETER,
           { id: "installDbt", label: "Install dbt" },
         ],
@@ -360,16 +363,6 @@ export function lineageCard(input: LineageCardInput): LineageCard {
         [SHOW_PROBLEMS, SHOW_OUTPUT],
       );
   }
-}
-
-// "Use .venv (Python 3.12, dbt 1.11)", or "Use Python 3.12 (dbt 1.11)" for one
-// in no environment, whose folder ("usr") says nothing.
-function usePythonLabel(python: PythonWithDbt): string {
-  const version = ["Python", python.pythonVersion].filter(Boolean).join(" ");
-  const dbt = `dbt ${/^\d+\.\d+/.exec(python.dbtVersion)?.[0] ?? python.dbtVersion}`;
-  return python.environment
-    ? `Use ${python.environment} (${version}, ${dbt})`
-    : `Use ${version} (${dbt})`;
 }
 
 // A time of day in the user's locale, hours and minutes.

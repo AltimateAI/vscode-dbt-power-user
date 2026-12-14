@@ -189,8 +189,6 @@ export class NewLineagePanel
   // The project the shown card's error came from. Its buttons act on it after
   // its editor closes, which leaves the card up.
   private cardFrom: DBTProject | undefined;
-  // The other Python that card offers, for the same project.
-  private cardPython: PythonWithDbt | undefined;
   // The searches for a Python that imports dbt, by project and selected
   // interpreter: one each until an interpreter or an install changes.
   private pythonSearches = new Map<string, { found?: PythonWithDbt }>();
@@ -1297,10 +1295,6 @@ export class NewLineagePanel
       );
     }
     this.pythonsChanged = false;
-    this.cardPython =
-      blocking && project && !dropped
-        ? this.otherPython(project, blocking.message)
-        : undefined;
     const card =
       dropped ??
       (blocking &&
@@ -1308,7 +1302,7 @@ export class NewLineagePanel
           blocking,
           project,
           this.checkedAgain?.at,
-          this.cardPython,
+          project && this.otherPython(project, blocking.message),
         ));
     // The card's buttons act on the project it came from.
     this.cardFrom = card ? project : undefined;
@@ -1352,8 +1346,8 @@ export class NewLineagePanel
   }
 
   // Another Python that imports dbt, for a dbt Core project whose own doesn't.
-  // The card doesn't wait: the first call starts the search, which draws the
-  // card again when it finds one.
+  // The card and the out-of-date notice don't wait: the first call starts the
+  // search, which draws them again when it finds one.
   private otherPython(
     project: DBTProject,
     message: string,
@@ -1366,12 +1360,24 @@ export class NewLineagePanel
     ) {
       return undefined;
     }
-    const key = JSON.stringify([project.projectRoot.fsPath, selected]);
+    const key = this.pythonSearchKey(project, selected);
     const known = this.pythonSearches.get(key);
     if (!known) {
       void this.searchPython(project, selected, key);
     }
     return known?.found;
+  }
+
+  private pythonSearchKey(project: DBTProject, selected: string): string {
+    return JSON.stringify([project.projectRoot.fsPath, selected]);
+  }
+
+  // The Python that the shown card or notice names for `project`.
+  private offeredPython(project: DBTProject): PythonWithDbt | undefined {
+    const selected = this.safely(() => project.getPythonPath());
+    return selected === undefined
+      ? undefined
+      : this.pythonSearches.get(this.pythonSearchKey(project, selected))?.found;
   }
 
   private async searchPython(
@@ -1414,10 +1420,12 @@ export class NewLineagePanel
     this.redrawForPython();
   }
 
-  // Draws the dbt-not-found card again, now or when the parse that runs ends.
+  // Draws the out-of-date notice again, which is only sent when it changed, or
+  // the dbt-not-found card, now or when the parse that runs ends.
   // With its editor closed it waits for the next render, which would otherwise
   // replace the card with the note to open a file.
   private redrawForPython() {
+    this.refreshBanner();
     if (
       this.cardFrom === undefined ||
       this.renderedBlocking === undefined ||
@@ -1581,6 +1589,7 @@ export class NewLineagePanel
         blocking,
         manifest: this.getManifestInfo(),
         projectName: this.rootProjectName(project, blocking.category),
+        pythonWithDbt: project && this.otherPython(project, blocking.message),
         canReparse: this.reparseAvailable,
         now: Date.now(),
       });
@@ -1681,16 +1690,18 @@ export class NewLineagePanel
               : Uri.file(String(params?.path)),
           );
           return;
-        case "usePython":
-          // The one the card names, not a path the webview sends.
-          if (!project || project !== this.cardFrom || !this.cardPython) {
-            throw new Error("The card no longer offers that Python");
+        case "usePython": {
+          // The one the button names, not a path the webview sends.
+          const python = project && this.offeredPython(project);
+          if (!python) {
+            throw new Error("That Python is no longer offered");
           }
           await this.pythonEnvironment.usePythonWithDbt(
             project.projectRoot.fsPath,
-            this.cardPython.path,
+            python.path,
           );
           return;
+        }
         case "selectInterpreter":
           await commands.executeCommand("python.setInterpreter");
           return;

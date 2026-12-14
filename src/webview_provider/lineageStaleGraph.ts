@@ -1,4 +1,5 @@
 import * as path from "path";
+import { PythonWithDbt } from "../dbt_client/pythonEnvironment";
 
 // The notice the lineage panel shows over a graph drawn while an error stops
 // the project from parsing: the graph is then the last manifest that parsed,
@@ -6,7 +7,11 @@ import * as path from "path";
 // in the toolbar row that opens a popover with the rest. Mirrors
 // webview_panels/src/modules/lineage/types.ts.
 
-export type StaleGraphActionId = "openFile" | "showProblems" | "tryAgain";
+export type StaleGraphActionId =
+  | "openFile"
+  | "showProblems"
+  | "tryAgain"
+  | "usePython";
 
 export interface StaleGraphAction {
   id: StaleGraphActionId;
@@ -47,6 +52,9 @@ export interface StaleGraphInput {
   };
   // The root project's name, to tell its files from a package's.
   projectName?: string;
+  // Another Python that imports dbt, when the error is that the selected one
+  // doesn't.
+  pythonWithDbt?: PythonWithDbt;
   // The re-parse command is registered.
   canReparse: boolean;
   now: number;
@@ -68,11 +76,12 @@ export function staleGraphBanner(
   const title = fromDisk
     ? `This graph is from ${manifest.path ?? "the manifest on disk"}${when ? `, written ${when}` : ""}.`
     : `This graph is from the last successful parse${when ? `, ${when}` : ""}.`;
+  const other = input.pythonWithDbt;
   const detail = error.file
     ? `Your project has an error in ${error.file}${error.line !== undefined ? `, line ${error.line}` : ""}: ${error.summary}`
-    : `dbt can't parse the project right now: ${error.summary}`;
+    : `dbt can't parse the project right now: ${error.summary}${other ? ` ${foundIn(other)}` : ""}`;
 
-  const actions: StaleGraphAction[] = [];
+  const actions: StaleGraphAction[] = other ? [usePythonAction(other)] : [];
   const open = openFileAction(error, input.projectName);
   if (open) {
     actions.push(open);
@@ -175,6 +184,23 @@ export function openFileAction(
       ...(inPackage ? { package: error.package } : {}),
     },
   };
+}
+
+// "Use .venv (Python 3.12, dbt 1.11)", or "Use Python 3.12 (dbt 1.11)" for one
+// in no environment, whose folder ("usr") says nothing.
+export function usePythonAction(python: PythonWithDbt) {
+  const version = ["Python", python.pythonVersion].filter(Boolean).join(" ");
+  const dbt = `dbt ${/^\d+\.\d+/.exec(python.dbtVersion)?.[0] ?? python.dbtVersion}`;
+  return {
+    id: "usePython" as const,
+    label: python.environment
+      ? `Use ${python.environment} (${version}, ${dbt})`
+      : `Use ${version} (${dbt})`,
+  };
+}
+
+export function foundIn(python: PythonWithDbt): string {
+  return `dbt is already installed in ${python.path}.`;
 }
 
 const MINUTE = 60 * 1000;

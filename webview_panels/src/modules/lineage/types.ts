@@ -16,7 +16,11 @@ export interface StaticLineageProps {
 // the graph is the last manifest that parsed. The extension builds it
 // (src/webview_provider/lineageStaleGraph.ts); the webview lays it out and
 // sends the chosen action back.
-export type LineageBannerActionId = "openFile" | "showProblems" | "tryAgain";
+export type LineageBannerActionId =
+  | "openFile"
+  | "showProblems"
+  | "tryAgain"
+  | "usePython";
 
 export interface LineageBannerAction {
   id: LineageBannerActionId;
