@@ -226,6 +226,29 @@ describe("Install dbt, by what pip can do in the selected Python", () => {
     );
   });
 
+  it("shows why the creation failed when the half-made .venv can't be removed", async () => {
+    probes[SELECTED] = "pip-probe 0 1 1\n";
+    const remove = jest
+      .spyOn(jest.requireActual<typeof import("fs")>("fs"), "rmSync")
+      .mockImplementation(() => {
+        throw new Error("EBUSY: resource busy or locked");
+      });
+    makeVenv = () => {
+      putVenv("pip-probe 1 0 0\n");
+      return { stdout: "no space left", exitCode: 1 };
+    };
+    try {
+      await walkthrough().installDbt("core");
+      expect(remove).toHaveBeenCalledTimes(1);
+    } finally {
+      remove.mockRestore();
+    }
+
+    expect(window_.showErrorMessage).toHaveBeenLastCalledWith(
+      "Could not install dbt into a virtual environment: no space left",
+    );
+  });
+
   it("leaves a .venv folder that was there before alone", async () => {
     probes[SELECTED] = "pip-probe 0 1 1\n";
     mkdirSync(venvDir);

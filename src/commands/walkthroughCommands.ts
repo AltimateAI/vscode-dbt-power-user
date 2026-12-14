@@ -578,7 +578,16 @@ export class WalkthroughCommands {
               // Debian without python3-venv leaves an environment without pip,
               // which the next attempt would take for a working one.
               if (!venvDirExisted) {
-                rmSync(venvDir, { recursive: true, force: true });
+                try {
+                  rmSync(venvDir, { recursive: true, force: true });
+                } catch (error) {
+                  // A file still in use. Why the creation failed matters more.
+                  this.dbtTerminal.debug(
+                    "walkthroughCommands:offerVenvInstall",
+                    `Could not remove ${venvDir}`,
+                    error,
+                  );
+                }
               }
               throw new Error(
                 // Debian's advice comes on stdout, next to any warning.
