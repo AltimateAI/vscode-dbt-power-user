@@ -1,7 +1,10 @@
 import { it } from "@jest/globals";
 import { env, Memento, Uri, window } from "vscode";
 import { AltimateRequest } from "../../altimate";
-import { showDipprMigrationNotice } from "../../services/dipprMigrationNotice";
+import {
+  noteAltimateCredentialsChanged,
+  showDipprMigrationNotice,
+} from "../../services/dipprMigrationNotice";
 
 describe("Dippr migration notice", () => {
   const week = 7 * 24 * 60 * 60 * 1000;
@@ -65,7 +68,7 @@ describe("Dippr migration notice", () => {
     },
   );
 
-  it.each([undefined, "not_started", "running", "failed"])(
+  it.each(["not_started", "running", "failed"])(
     "offers Migrate to Owner with status %s",
     async (status) => {
       info.dipprMigrationStatus = status;
@@ -114,14 +117,14 @@ describe("Dippr migration notice", () => {
     );
   });
 
-  it.each(["not_started", "migrated"])(
+  it.each(["not_started", "running", "failed"])(
     "dismisses %s for exactly seven days",
     async (status) => {
       info.dipprMigrationStatus = status;
       show.mockResolvedValue("Not now");
       await showDipprMigrationNotice(request, state);
       expect(state.update).toHaveBeenCalledWith(
-        "dipprMigrationDismissed:https://api.myaltimate.com|tenant",
+        `dipprMigrationDismissed:https://api.myaltimate.com|tenant|${status}`,
         2 * week,
       );
       show.mockClear();
@@ -133,6 +136,104 @@ describe("Dippr migration notice", () => {
       expect(show).toHaveBeenCalledTimes(1);
     },
   );
+
+  it("dismissing the offer does not hide a later state", async () => {
+    show.mockResolvedValue("Not now");
+    await showDipprMigrationNotice(request, state);
+    for (const status of ["running", "failed", "migrated"]) {
+      show.mockClear();
+      info.dipprMigrationStatus = status;
+      await showDipprMigrationNotice(request, state);
+      expect(show).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it.each([undefined, "Not now", "View Dippr workspaces"])(
+    "shows the moved notice once, then never again (answer %s)",
+    async (answer) => {
+      info.dipprMigrationStatus = "migrated";
+      show.mockResolvedValue(answer);
+      await showDipprMigrationNotice(request, state);
+      expect(
+        stored.get(
+          "dipprMigrationDismissed:https://api.myaltimate.com|tenant|migrated",
+        ),
+      ).toBe(2 * week);
+      show.mockClear();
+      jest.mocked(Date.now).mockReturnValue(10 * week);
+      await showDipprMigrationNotice(request, state);
+      expect(show).not.toHaveBeenCalled();
+    },
+  );
+
+  it("cancels Migrate when the account changes while the prompt is open", async () => {
+    show.mockImplementation(async () => {
+      noteAltimateCredentialsChanged();
+      return "Migrate";
+    });
+    await showDipprMigrationNotice(request, state);
+    expect(show).toHaveBeenCalledTimes(1);
+    expect(env.openExternal).not.toHaveBeenCalled();
+  });
+
+  it("cancels Not now when the account changes while the prompt is open", async () => {
+    show.mockImplementation(async () => {
+      noteAltimateCredentialsChanged();
+      return "Not now";
+    });
+    await showDipprMigrationNotice(request, state);
+    expect(state.update).not.toHaveBeenCalled();
+  });
+
+  it("keeps Migrate when the account is unchanged", async () => {
+    show.mockResolvedValue("Migrate");
+    noteAltimateCredentialsChanged();
+    await showDipprMigrationNotice(request, state);
+    expect(env.openExternal).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["auth/tenant-info", "users/me"])(
+    "shows nothing when the account changes during %s",
+    async (changedDuring) => {
+      const fetch = request.fetch as jest.Mock;
+      const original = fetch.getMockImplementation()!;
+      fetch.mockImplementation(async (endpoint: string, init?: unknown) => {
+        const result = await original(endpoint, init);
+        if (endpoint === changedDuring) {
+          noteAltimateCredentialsChanged();
+        }
+        return result;
+      });
+      await showDipprMigrationNotice(request, state);
+      expect(show).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    [
+      "https://tenant.example.test/app?x=1#frag",
+      "https://tenant.example.test/settings/migrate-to-dippr",
+    ],
+    [
+      "  https://tenant.example.test  ",
+      "https://tenant.example.test/settings/migrate-to-dippr",
+    ],
+    [
+      "http://localhost:3000/",
+      "http://localhost:3000/settings/migrate-to-dippr",
+    ],
+    [
+      "http://127.0.0.1:3000",
+      "http://127.0.0.1:3000/settings/migrate-to-dippr",
+    ],
+  ])("builds the migrate link from %j", async (frontendUrl, expected) => {
+    info.frontendUrl = frontendUrl;
+    show.mockResolvedValue("Migrate");
+    await showDipprMigrationNotice(request, state);
+    expect((env.openExternal as jest.Mock).mock.calls[0][0].toString()).toBe(
+      expected,
+    );
+  });
 
   it("keeps dismissals separate per tenant", async () => {
     show.mockResolvedValue("Not now");
@@ -167,11 +268,17 @@ describe("Dippr migration notice", () => {
   it.each([
     { dipprMigration: true },
     { dipprMigration: "invalid" },
+    { dipprMigrationStatus: undefined },
     { dipprMigrationStatus: null },
     { dipprMigrationStatus: "invalid" },
     { frontendUrl: null },
     { frontendUrl: "invalid" },
     { frontendUrl: "command:invalid" },
+    { frontendUrl: "javascript:alert(1)" },
+    { frontendUrl: "file:///etc/passwd" },
+    { frontendUrl: "http://tenant.example.test" },
+    { frontendUrl: "https://user:pw@tenant.example.test" },
+    { frontendUrl: "https://user@tenant.example.test" },
   ])("ignores malformed fields %j", async (fields) => {
     Object.assign(info, fields);
     await expect(
