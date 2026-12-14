@@ -59,14 +59,16 @@ jobs:
       # The VSIX ships only dist's node_modules, so load zeromq from the unpacked VSIX,
       # outside the checkout, to catch a runtime dependency the build didn't copy. Node
       # also searches every parent directory's node_modules, so fail when any module
-      # zeromq loads comes from outside the VSIX.
+      # zeromq loads comes from outside the VSIX. Python's zipfile unpacks it: some
+      # Windows runner images have no unzip in Git Bash, and python3 already runs the
+      # VSIX checks below on every OS.
       - name: Load zeromq from the packaged VSIX
         if: ${{ !matrix.cross }}
         shell: bash
         run: |
           dir="$RUNNER_TEMP/vsix-check"
           rm -rf "$dir" && mkdir -p "$dir"
-          unzip -q ./*.vsix -d "$dir"
+          python3 -m zipfile -e ./*.vsix "$dir"
           cd "$RUNNER_TEMP"
           node -e '
             const path = require("path");
