@@ -35,6 +35,10 @@ describe("classifyLineageError", () => {
       "dbt_broken",
     ],
     [
+      'An error occured while initializing the dbt project: dbt is installed but could not be imported. UnserializableField: Field "schema" of type Optional[str] in JSONObjectSchema is not serializable',
+      "dbt_broken",
+    ],
+    [
       'dbt configuration is invalid : Compilation Error dbt found 3 package(s) specified in packages.yml, but only 0 package(s) installed in dbt_packages. Run "dbt deps" to install package dependencies.',
       "packages",
     ],
