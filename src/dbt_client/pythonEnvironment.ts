@@ -731,15 +731,20 @@ export class PythonEnvironment {
     if (this.overrideInUse(folder)) {
       const config = workspace.getConfiguration("dbt", folder?.uri);
       const set = config.inspect<string>("dbtPythonPathOverride");
+      const inFolder = set?.workspaceFolderValue !== undefined;
       await config.update(
         "dbtPythonPathOverride",
         path,
-        set?.workspaceFolderValue !== undefined
+        inFolder
           ? ConfigurationTarget.WorkspaceFolder
           : set?.workspaceValue !== undefined
             ? ConfigurationTarget.Workspace
             : ConfigurationTarget.Global,
       );
+      if (this._pythonExtensionAvailable) {
+        // Only without the Python extension does the setting announce a change.
+        this.interpreterChanged(inFolder ? folder?.uri : undefined);
+      }
       return;
     }
     const environments =

@@ -315,6 +315,41 @@ describe("another Python with dbt", () => {
       expect(updateActiveEnvironmentPath).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ["workspaceFolderValue", "its folder"],
+      ["workspaceValue", "every folder"],
+    ])(
+      "announces the change of an override set as %s, for %s",
+      async (level, scope) => {
+        override = { [level]: selected };
+        const python = await environment();
+        const heard: string[] = [];
+        python.onPythonEnvironmentChanged((changed) =>
+          heard.push(changed?.fsPath ?? "every folder"),
+        );
+
+        await python.usePythonWithDbt(root, other);
+        await new Promise((resolve) => setImmediate(resolve));
+
+        expect(heard).toEqual([scope === "its folder" ? root : scope]);
+      },
+    );
+
+    it("leaves the announcement to the setting without the Python extension", async () => {
+      override = { workspaceValue: selected };
+      const python = await environment({ pythonExtension: false });
+      const heard: string[] = [];
+      python.onPythonEnvironmentChanged((changed) =>
+        heard.push(changed?.fsPath ?? "every folder"),
+      );
+
+      await python.usePythonWithDbt(root, other);
+      await new Promise((resolve) => setImmediate(resolve));
+
+      expect(updateSetting).toHaveBeenCalledTimes(1);
+      expect(heard).toEqual([]);
+    });
+
     it("leaves an override that isn't in effect, and tells the Python extension", async () => {
       override = { workspaceValue: join(dir, "deleted", "python") };
       const python = await environment();
