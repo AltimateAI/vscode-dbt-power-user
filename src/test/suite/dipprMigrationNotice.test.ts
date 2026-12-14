@@ -58,13 +58,51 @@ describe("Dippr migration notice", () => {
     jest.restoreAllMocks();
   });
 
-  it.each([undefined, "off"])(
-    "shows nothing when migration is %s",
-    async (value) => {
-      info.dipprMigration = value;
+  it.each(
+    ["not_started", "running", "failed"].flatMap((status) =>
+      [undefined, "off", true, "invalid"].map((offer) => [offer, status]),
+    ),
+  )(
+    "shows nothing when migration is %s and status %s",
+    async (offer, status) => {
+      info.dipprMigration = offer;
+      info.dipprMigrationStatus = status;
       await showDipprMigrationNotice(request, state);
       expect(show).not.toHaveBeenCalled();
       expect(request.fetch).not.toHaveBeenCalledWith("users/me");
+    },
+  );
+
+  it.each([undefined, "off"])(
+    "still shows the moved notice when migration is %s",
+    async (offer) => {
+      info.dipprMigration = offer;
+      info.dipprMigrationStatus = "migrated";
+      await showDipprMigrationNotice(request, state);
+      expect(show).toHaveBeenCalledWith(
+        "This workspace has moved to Dippr",
+        "View Dippr workspaces",
+        "Not now",
+      );
+    },
+  );
+
+  it.each([
+    undefined,
+    "invalid",
+    { frontendUrl: "http://tenant.example.test" },
+  ])(
+    "a moved tenant with the offer off still needs a status and a usable link: %j",
+    async (variant) => {
+      info.dipprMigration = "off";
+      if (typeof variant === "object") {
+        info.dipprMigrationStatus = "migrated";
+        Object.assign(info, variant);
+      } else {
+        info.dipprMigrationStatus = variant;
+      }
+      await showDipprMigrationNotice(request, state);
+      expect(show).not.toHaveBeenCalled();
     },
   );
 
@@ -266,8 +304,6 @@ describe("Dippr migration notice", () => {
   });
 
   it.each([
-    { dipprMigration: true },
-    { dipprMigration: "invalid" },
     { dipprMigrationStatus: undefined },
     { dipprMigrationStatus: null },
     { dipprMigrationStatus: "invalid" },

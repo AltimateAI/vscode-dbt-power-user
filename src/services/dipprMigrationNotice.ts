@@ -57,11 +57,15 @@ export async function showDipprMigrationNotice(
       dipprMigrationStatus?: unknown;
       frontendUrl?: unknown;
     }>("auth/tenant-info", { method: "GET" });
-    if (accountChanged() || !info || info.dipprMigration !== "offered") {
+    if (accountChanged() || !info) {
       return;
     }
     const status = info.dipprMigrationStatus;
     if (typeof status !== "string" || !STATUSES.includes(status)) {
+      return;
+    }
+    // The offer is an operator flag the move leaves alone: a moved tenant is told so even once it is off.
+    if (status !== "migrated" && info.dipprMigration !== "offered") {
       return;
     }
     const migrateUrl = migrateToDipprUrl(info.frontendUrl);
