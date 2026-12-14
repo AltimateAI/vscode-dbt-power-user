@@ -47,7 +47,7 @@ describe("Install dbt, by what pip can do in the selected Python", () => {
   // What each interpreter's probe prints; ensurepip turns its pip on.
   let probes: Record<string, string>;
   let ran: string[];
-  let makeVenv: () => { stdout?: string; exitCode: number };
+  let makeVenv: () => { stdout?: string; stderr?: string; exitCode: number };
   let ensurePip: () => { stderr?: string; exitCode: number };
   let telemetry: {
     sendTelemetryEvent: jest.Mock;
@@ -211,14 +211,18 @@ describe("Install dbt, by what pip can do in the selected Python", () => {
     probes[SELECTED] = "pip-probe 0 0 1\n";
     makeVenv = () => {
       putVenv("pip-probe 1 0 0\n");
-      return { stdout: "install the python3-venv package", exitCode: 1 };
+      return {
+        stdout: "install the python3-venv package",
+        stderr: "a warning",
+        exitCode: 1,
+      };
     };
     await walkthrough().installDbt("core");
 
     expect(ran).toEqual(["selected: venv"]);
     expect(existsSync(venvDir)).toBe(false);
     expect(window_.showErrorMessage).toHaveBeenLastCalledWith(
-      "Could not install dbt into a virtual environment: install the python3-venv package",
+      "Could not install dbt into a virtual environment: install the python3-venv package\na warning",
     );
   });
 

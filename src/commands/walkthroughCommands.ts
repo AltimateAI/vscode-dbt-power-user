@@ -581,8 +581,8 @@ export class WalkthroughCommands {
                 rmSync(venvDir, { recursive: true, force: true });
               }
               throw new Error(
-                stderr ||
-                  stdout ||
+                // Debian's advice comes on stdout, next to any warning.
+                [stdout, stderr].filter(Boolean).join("\n") ||
                   `Failed to create a virtual environment at ${venvDir}`,
               );
             }
