@@ -192,6 +192,11 @@ export class NewLineagePanel
   // The searches for a Python that imports dbt, by project and selected
   // interpreter: one each until an interpreter or an install changes.
   private pythonSearches = new Map<string, { found?: PythonWithDbt }>();
+  // The Python the shown card or notice names. Its button stays after a search
+  // is dropped, when the card's editor is closed.
+  private offeredPython:
+    | { project: DBTProject; python: PythonWithDbt }
+    | undefined;
   // The card must be drawn again though its error is the same: a search found
   // a Python, or what one found may no longer hold.
   private pythonsChanged = false;
@@ -1302,7 +1307,7 @@ export class NewLineagePanel
           blocking,
           project,
           this.checkedAgain?.at,
-          project && this.otherPython(project, blocking.message),
+          project && this.offerPython(project, blocking.message),
         ));
     // The card's buttons act on the project it came from.
     this.cardFrom = card ? project : undefined;
@@ -1345,6 +1350,15 @@ export class NewLineagePanel
     });
   }
 
+  private offerPython(
+    project: DBTProject,
+    message: string,
+  ): PythonWithDbt | undefined {
+    const python = this.otherPython(project, message);
+    this.offeredPython = python && { project, python };
+    return python;
+  }
+
   // Another Python that imports dbt, for a dbt Core project whose own doesn't.
   // The card and the out-of-date notice don't wait: the first call starts the
   // search, which draws them again when it finds one.
@@ -1360,24 +1374,12 @@ export class NewLineagePanel
     ) {
       return undefined;
     }
-    const key = this.pythonSearchKey(project, selected);
+    const key = JSON.stringify([project.projectRoot.fsPath, selected]);
     const known = this.pythonSearches.get(key);
     if (!known) {
       void this.searchPython(project, selected, key);
     }
     return known?.found;
-  }
-
-  private pythonSearchKey(project: DBTProject, selected: string): string {
-    return JSON.stringify([project.projectRoot.fsPath, selected]);
-  }
-
-  // The Python that the shown card or notice names for `project`.
-  private offeredPython(project: DBTProject): PythonWithDbt | undefined {
-    const selected = this.safely(() => project.getPythonPath());
-    return selected === undefined
-      ? undefined
-      : this.pythonSearches.get(this.pythonSearchKey(project, selected))?.found;
   }
 
   private async searchPython(
@@ -1589,7 +1591,7 @@ export class NewLineagePanel
         blocking,
         manifest: this.getManifestInfo(),
         projectName: this.rootProjectName(project, blocking.category),
-        pythonWithDbt: project && this.otherPython(project, blocking.message),
+        pythonWithDbt: project && this.offerPython(project, blocking.message),
         canReparse: this.reparseAvailable,
         now: Date.now(),
       });
@@ -1692,13 +1694,13 @@ export class NewLineagePanel
           return;
         case "usePython": {
           // The one the button names, not a path the webview sends.
-          const python = project && this.offeredPython(project);
-          if (!python) {
+          const offered = this.offeredPython;
+          if (!project || offered?.project !== project) {
             throw new Error("That Python is no longer offered");
           }
           await this.pythonEnvironment.usePythonWithDbt(
             project.projectRoot.fsPath,
-            python.path,
+            offered.python.path,
           );
           return;
         }

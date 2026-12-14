@@ -2772,6 +2772,19 @@ describe("NewLineagePanel — another Python with dbt", () => {
     ]);
   });
 
+  it("still selects it from a card left up after its search was dropped", async () => {
+    draw();
+    await flush();
+    (
+      (panel as any).queryManifestService.getProject as jest.Mock
+    ).mockReturnValue(undefined);
+    verified({ inProgress: false });
+    expect(cards()).toHaveLength(2);
+
+    await press();
+    expect(usePythonWithDbt.mock.calls).toEqual([["/ws", FOUND.path]]);
+  });
+
   it("shows why it couldn't select it", async () => {
     usePythonWithDbt.mockRejectedValue(new Error("it is gone"));
     draw();
