@@ -190,7 +190,7 @@ describe("another Python with dbt", () => {
       ) => ({
         get: (key: string, fallback?: unknown) =>
           key === "defaultInterpreterPath" && scope?.fsPath === second
-            ? "${workspaceFolder}/custom/python"
+            ? join("${workspaceFolder}", "custom", "python")
             : fallback,
       })) as never);
       withDbt = { [inSecond]: {} };
