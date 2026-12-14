@@ -102,6 +102,16 @@ export function interpreterExists(
     );
 }
 
+/** Why dbt is reported as not installed, for telemetry. */
+export type NotInstalledReason =
+  | "pythonExtensionMissing"
+  | "noInterpreter"
+  | "interpreterNotFound"
+  | "notPython3"
+  | "dbtCoreNotFound"
+  | "dbtCloudCliNotFound"
+  | "dbtFusionNotFound";
+
 /**
  * The integration mode's say on a missing dbt Core: in a window held in dbt
  * Core mode instead of switching to dbt Fusion, the reason it was held is
@@ -116,6 +126,11 @@ export interface HeldSwitchNotice {
    * nothing.
    */
   heldWithoutPython(): HeldNote | undefined;
+  /**
+   * Counts an error that says dbt, or the Python it needs, is missing, as it
+   * is shown. `notifyHeldWithoutDbtCore` counts its own. Never throws.
+   */
+  notInstalledShown(reason: NotInstalledReason): void;
 }
 
 export class DBTClient implements Disposable {
@@ -212,6 +227,7 @@ export class DBTClient implements Disposable {
     if (this.pythonExtensionMissing()) {
       if (!this.shownError) {
         this.shownError = true;
+        this.heldSwitchNotice?.notInstalledShown("pythonExtensionMissing");
         await this.promptToInstallPythonExtension(
           this.heldSwitchNotice?.heldWithoutPython(),
         );
@@ -231,10 +247,13 @@ export class DBTClient implements Disposable {
           pythonPath &&
           (isAbsolute(pythonPath) || /[\\/]/.test(pythonPath))
         ) {
+          // A project may have shown this one already, for the same interpreter.
+          this.heldSwitchNotice?.notInstalledShown("interpreterNotFound");
           await this.pythonEnvironment.showInterpreterNotFound(pythonPath);
           return false;
         }
         const held = this.heldSwitchNotice?.heldWithoutPython();
+        this.heldSwitchNotice?.notInstalledShown("noInterpreter");
         const answer = await window.showErrorMessage(
           held
             ? withHeldNote(
@@ -256,6 +275,7 @@ export class DBTClient implements Disposable {
       return false;
     }
     if (!this.pythonEnvironment.isPython3) {
+      this.heldSwitchNotice?.notInstalledShown("notPython3");
       const answer = await window.showErrorMessage(
         "Only Python 3 is supported by dbt, please select a Python 3 interpreter",
         PythonInterpreterPromptAnswer.SELECT,
@@ -351,21 +371,27 @@ export class DBTClient implements Disposable {
         }
         switch (dbtIntegrationMode) {
           case "fusion":
+            this.heldSwitchNotice?.notInstalledShown("dbtFusionNotFound");
             await this.showDbtFusionNotFound();
             break;
           case "core":
+            this.heldSwitchNotice?.notInstalledShown("dbtCoreNotFound");
             await this.executeInstallDbtCommand(
               "Please ensure dbt core cli is installed.",
               "Install dbt core",
             );
             break;
           case "cloud":
+            this.heldSwitchNotice?.notInstalledShown("dbtCloudCliNotFound");
             await this.executeInstallDbtCommand(
               "Please ensure dbt cloud cli is installed.",
               "Install dbt cloud",
             );
             break;
           default:
+            if (dbtIntegrationMode === "corecommand") {
+              this.heldSwitchNotice?.notInstalledShown("dbtCoreNotFound");
+            }
             window.showErrorMessage(
               `Unknown dbt integration mode: ${dbtIntegrationMode}. Supported modes are: core, cloud, fusion.`,
             );

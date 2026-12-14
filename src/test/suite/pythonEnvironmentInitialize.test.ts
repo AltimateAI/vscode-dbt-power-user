@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, jest } from "@jest/globals";
+import { extensions, workspace } from "vscode";
 import { PythonEnvironment } from "../../dbt_client/pythonEnvironment";
 
 /**
@@ -61,5 +62,62 @@ describe("PythonEnvironment.initialize", () => {
     await env.initialize();
     expect(activate).toHaveBeenCalledTimes(2);
     expect(env.pythonPath).toBe("/venv/bin/python");
+  });
+});
+
+/**
+ * The Python version is read once for the interpreter in use then. It is only
+ * that interpreter's: `dbt.dbtPythonPathOverride` can name another one.
+ */
+describe("PythonEnvironment.pythonVersionOf", () => {
+  afterEach(() => {
+    (extensions.getExtension as jest.Mock).mockReset();
+    (workspace.getConfiguration as jest.Mock).mockReset();
+    (workspace.getConfiguration as jest.Mock).mockReturnValue({
+      get: jest.fn(),
+      has: jest.fn(),
+      update: jest.fn(),
+    });
+  });
+
+  it("answers only for the interpreter the version was read for", async () => {
+    const override = process.execPath;
+    const versions: Record<string, string[]> = {
+      "/venv/bin/python": ["3", "11", "9"],
+      [override]: ["3", "13", "1"],
+    };
+    (workspace.getConfiguration as jest.Mock).mockImplementation(() => ({
+      get: (key: string, fallback?: unknown) =>
+        key === "dbtPythonPathOverride" ? override : fallback,
+    }));
+    (extensions.getExtension as jest.Mock).mockReturnValue({
+      isActive: true,
+      exports: {
+        ready: Promise.resolve(),
+        environment: {
+          getEnvironmentPaths: () => Promise.resolve([]),
+          getEnvironmentDetails: (interpreter: string) =>
+            Promise.resolve({ version: versions[interpreter] }),
+        },
+        settings: {
+          getExecutionDetails: () => ({ execCommand: ["/venv/bin/python"] }),
+          onDidChangeExecutionDetails: jest.fn(() => ({ dispose: jest.fn() })),
+        },
+      },
+    });
+    const env = new PythonEnvironment({
+      debug: jest.fn(),
+      warn: jest.fn(),
+      info: jest.fn(),
+    } as any);
+
+    await env.initialize();
+    expect(env.pythonPath).toBe(override);
+    expect(env.pythonVersionOf("/venv/bin/python")).toBe("3.11.9");
+    expect(env.pythonVersionOf(override)).toBeUndefined();
+
+    await env.refreshPythonVersion();
+    expect(env.pythonVersionOf(override)).toBe("3.13.1");
+    expect(env.pythonVersionOf("/venv/bin/python")).toBeUndefined();
   });
 });
