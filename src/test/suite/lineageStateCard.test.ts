@@ -165,6 +165,34 @@ describe("lineageCard", () => {
     expect(result.setup).toBe(true);
   });
 
+  it("offers another Python that has dbt first, by a name a person knows", () => {
+    const pythonWithDbt = {
+      path: "/ws/transform/.venv/bin/python",
+      environment: ".venv",
+      pythonVersion: "3.12",
+      dbtVersion: "1.11.0rc1",
+    };
+    const result = card("No module named 'dbt'", { pythonWithDbt });
+    expect(result.actions.map(({ id, label }) => [id, label])).toEqual([
+      ["usePython", "Use .venv (Python 3.12, dbt 1.11)"],
+      ["selectInterpreter", "Select Python interpreter"],
+      ["installDbt", "Install dbt"],
+      ["tryAgain", "Try again"],
+    ]);
+    expect(result.detail).toBe(
+      `${card("No module named 'dbt'").detail} dbt is already installed in /ws/transform/.venv/bin/python.`,
+    );
+    expect(
+      card("No module named 'dbt'", {
+        pythonWithDbt: {
+          ...pythonWithDbt,
+          path: "/usr/bin/python3",
+          environment: undefined,
+        },
+      }).actions[0].label,
+    ).toBe("Use Python 3.12 (dbt 1.11)");
+  });
+
   it("still reads when the interpreter isn't known", () => {
     expect(
       card("No module named 'dbt'", { pythonPath: undefined }).detail,

@@ -85,6 +85,24 @@ function dbtMajorVersion(project: {
   }
 }
 
+/**
+ * The interpreter dbt runs on for a project that shows no error. With an
+ * error, the dbt version the project gives can be from the interpreter that
+ * was selected before.
+ */
+function workingInterpreter(project: {
+  getBlockingDiagnostic(): unknown;
+  getPythonPath(): string | undefined;
+}): string | undefined {
+  try {
+    return project.getBlockingDiagnostic()
+      ? undefined
+      : project.getPythonPath();
+  } catch {
+    return undefined;
+  }
+}
+
 export class DBTPowerUserExtension implements Disposable {
   static DBT_SQL_SELECTOR = [
     { language: "jinja-sql", scheme: "file" },
@@ -292,7 +310,7 @@ export class DBTPowerUserExtension implements Disposable {
             ({ project, inProgress }) => {
               if (!inProgress && dbtMajorVersion(project) === 1) {
                 void this.integrationModeService
-                  .dbtCoreWorked()
+                  .dbtCoreWorked(workingInterpreter(project))
                   .catch((error) =>
                     this.telemetry.sendTelemetryError(
                       "dbtIntegrationDbtCoreWorkedError",

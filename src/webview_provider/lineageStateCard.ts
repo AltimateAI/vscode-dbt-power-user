@@ -1,4 +1,5 @@
 import * as path from "path";
+import { PythonWithDbt } from "../dbt_client/pythonEnvironment";
 import { openFileAction, summarizeDbtError } from "./lineageStaleGraph";
 import { classifyLineageError } from "./lineageTelemetry";
 
@@ -25,6 +26,7 @@ export type LineageCardActionId =
   | "revealFile"
   | "showProblems"
   | "tryAgain"
+  | "usePython"
   | "selectInterpreter"
   | "installDbt"
   | "runDeps"
@@ -68,6 +70,8 @@ export interface LineageCardInput {
   projectName?: string;
   // The interpreter dbt runs in.
   pythonPath?: string;
+  // Another Python that imports dbt, when that one doesn't.
+  pythonWithDbt?: PythonWithDbt;
   // The profiles.yml dbt reads for this project.
   profilesPath?: string;
   // The re-parse command is registered.
@@ -181,6 +185,7 @@ export function lineageCard(input: LineageCardInput): LineageCard {
   const kind = lineageCardKind(input.message);
   const error = summarizeDbtError(input.message);
   const python = input.pythonPath ?? "the selected Python environment";
+  const other = input.pythonWithDbt;
   const profiles = input.profilesPath ?? "profiles.yml";
   const copy = (
     title: string,
@@ -232,8 +237,14 @@ export function lineageCard(input: LineageCardInput): LineageCard {
     case "dbt-not-found":
       return copy(
         "dbt isn't installed in the selected Python environment",
-        `Power User looks for dbt in ${python}. Pick the environment where dbt is installed, or install dbt into this one.`,
-        [SELECT_INTERPRETER, { id: "installDbt", label: "Install dbt" }],
+        `Power User looks for dbt in ${python}. Pick the environment where dbt is installed, or install dbt into this one.${other ? ` dbt is already installed in ${other.path}.` : ""}`,
+        [
+          ...(other
+            ? [{ id: "usePython" as const, label: usePythonLabel(other) }]
+            : []),
+          SELECT_INTERPRETER,
+          { id: "installDbt", label: "Install dbt" },
+        ],
       );
     case "dbt-broken": {
       const adapter = ADAPTER_MISSING.exec(error.message)?.[1];
@@ -349,6 +360,16 @@ export function lineageCard(input: LineageCardInput): LineageCard {
         [SHOW_PROBLEMS, SHOW_OUTPUT],
       );
   }
+}
+
+// "Use .venv (Python 3.12, dbt 1.11)", or "Use Python 3.12 (dbt 1.11)" for one
+// in no environment, whose folder ("usr") says nothing.
+function usePythonLabel(python: PythonWithDbt): string {
+  const version = ["Python", python.pythonVersion].filter(Boolean).join(" ");
+  const dbt = `dbt ${/^\d+\.\d+/.exec(python.dbtVersion)?.[0] ?? python.dbtVersion}`;
+  return python.environment
+    ? `Use ${python.environment} (${version}, ${dbt})`
+    : `Use ${version} (${dbt})`;
 }
 
 // A time of day in the user's locale, hours and minutes.

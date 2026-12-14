@@ -46,6 +46,7 @@ import {
 } from "../../dbt_client/integrationMode";
 import {
   AUTO_SWITCH_NOTIFIED_KEY,
+  DBT_CORE_PYTHON_KEY,
   DBT_CORE_WORKED_KEY,
   dbtCoreImportErrorKind,
   FUSION_TRIAL_KEY,
@@ -3090,6 +3091,39 @@ describe("the safe switch to dbt Fusion", () => {
       expect(
         globalState.get<number>(DBT_CORE_WORKED_KEY),
       ).toBeGreaterThanOrEqual(first!);
+    });
+
+    it("remembers the interpreter it ran on, a changed one within the hour too", async () => {
+      const recordFile = freshRecordFile();
+      const globalState = new FakeMemento();
+      const { svc } = shipped({ recordFile });
+      const { pythonEnvironment } = svc as unknown as {
+        pythonEnvironment: { rememberedInterpreter?: () => string | undefined };
+      };
+      await svc.resolve(new FakeMemento() as never, globalState as never);
+      expect(pythonEnvironment.rememberedInterpreter?.()).toBeUndefined();
+      const a = path.resolve("/venvs/a/bin/python");
+      const b = path.resolve("/venvs/b/bin/python");
+
+      await svc.dbtCoreWorked(a);
+      expect(pythonEnvironment.rememberedInterpreter?.()).toBe(a);
+
+      const workedAt = globalState.get(DBT_CORE_WORKED_KEY);
+      const update = jest.spyOn(globalState, "update");
+      await svc.dbtCoreWorked(a);
+      expect(update).not.toHaveBeenCalled();
+      await svc.dbtCoreWorked(b);
+      expect(update.mock.calls).toEqual([[DBT_CORE_PYTHON_KEY, b]]);
+      expect(pythonEnvironment.rememberedInterpreter?.()).toBe(b);
+      expect(globalState.get(DBT_CORE_WORKED_KEY)).toBe(workedAt);
+
+      // Neither an unknown interpreter nor a bare command replaces it.
+      await svc.dbtCoreWorked();
+      await svc.dbtCoreWorked("python3");
+      expect(pythonEnvironment.rememberedInterpreter?.()).toBe(b);
+      expect(Object.keys(JSON.parse(readFileSync(recordFile, "utf8")))).toEqual(
+        ["dbtCoreWorkedAt"],
+      );
     });
 
     describe("from the project's manifest.json", () => {

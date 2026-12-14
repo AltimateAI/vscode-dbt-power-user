@@ -73,6 +73,8 @@ export const PARSE_FAILED_OFFERED_KEY =
   "dbtPowerUser.fusionAutoSwitchParseFailedOffered";
 /** globalState key: when a dbt Core mode window last read dbt 1.x on this machine. */
 export const DBT_CORE_WORKED_KEY = "dbtPowerUser.dbtCoreWorkedAt";
+/** globalState key: the interpreter dbt Core last worked with. */
+export const DBT_CORE_PYTHON_KEY = "dbtPowerUser.dbtCoreWorkedPython";
 /** workspaceState key: the last trial parse of a dbt Fusion binary (`RememberedTrial`). */
 export const FUSION_TRIAL_KEY = "dbtPowerUser.fusionTrial";
 /** A failed trial is tried again after a day: the project or setup may be fixed. */
@@ -574,6 +576,10 @@ export class IntegrationModeService {
   ): Promise<string> {
     this.workspaceState = workspaceState;
     this.globalState = globalState;
+    this.pythonEnvironment.rememberedInterpreter = () => {
+      const remembered = globalState?.get<unknown>(DBT_CORE_PYTHON_KEY);
+      return typeof remembered === "string" ? remembered : undefined;
+    };
     let configured = readConfiguredDbtIntegration();
     let binary: DbtV2Binary | undefined;
     let dbtCoreCheck: DbtCoreCheck = "noInterpreter";
@@ -950,8 +956,10 @@ export class IntegrationModeService {
    * and profile and in the user's home, so other windows aren't switched for
    * `DBT_CORE_RECENT_MS`, and stops this window's trial, which dbt Core
    * working makes moot. Each record is written at most once an hour.
+   * `pythonPath`, the interpreter it ran on, is kept in globalState only and
+   * written whenever it changes. A bare command names no one interpreter.
    */
-  async dbtCoreWorked(): Promise<void> {
+  async dbtCoreWorked(pythonPath?: string): Promise<void> {
     this.trial?.controller.abort();
     const now = Date.now();
     const writtenLately = (at: unknown) =>
@@ -964,6 +972,13 @@ export class IntegrationModeService {
     try {
       if (!writtenLately(this.globalState?.get<unknown>(DBT_CORE_WORKED_KEY))) {
         await this.globalState?.update(DBT_CORE_WORKED_KEY, now);
+      }
+      if (
+        pythonPath &&
+        path.isAbsolute(pythonPath) &&
+        this.globalState?.get<unknown>(DBT_CORE_PYTHON_KEY) !== pythonPath
+      ) {
+        await this.globalState?.update(DBT_CORE_PYTHON_KEY, pythonPath);
       }
     } finally {
       await inHome;
