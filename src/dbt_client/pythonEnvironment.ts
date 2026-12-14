@@ -171,6 +171,8 @@ export class PythonEnvironment {
    * failed to start on the same interpreter, whichever reports it first.
    */
   heldNotes?: () => HeldNote | undefined;
+  /** Told when the missing-interpreter error is shown, once per interpreter. */
+  interpreterNotFoundShown?: (interpreterPath: string) => void;
   // Used while the selected interpreter doesn't exist, for this window only.
   private fallback?: InterpreterFallback;
   private fallbackOutcomeReported = false;
@@ -309,6 +311,7 @@ export class PythonEnvironment {
       return;
     }
     this.reportedMissingInterpreters.add(interpreterPath);
+    this.interpreterNotFoundShown?.(interpreterPath);
     const held = this.heldNotes?.();
     // An override wins over the Python extension's selection, so only editing
     // the setting helps. A folder of a multi-root workspace can set its own.

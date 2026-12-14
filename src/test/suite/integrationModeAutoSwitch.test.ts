@@ -4511,11 +4511,17 @@ describe("dbtNotInstalledShown", () => {
       pythonPathFromOverride: false,
       isPython3: true,
       pythonExtensionAvailable: true,
+      interpreterNotFoundShown: undefined as
+        | ((interpreterPath: string) => void)
+        | undefined,
       pythonVersionOf: (interpreter: string) =>
         interpreter === PRESENT ? "3.11.9" : undefined,
       refreshPythonVersion: () => Promise.resolve(),
       getEnvironmentVariables: () => ({ PATH: "" }),
-      showInterpreterNotFound: jest.fn(() => Promise.resolve()),
+      showInterpreterNotFound: jest.fn((interpreterPath: string) => {
+        pythonEnvironment.interpreterNotFoundShown?.(interpreterPath);
+        return Promise.resolve();
+      }),
       onPythonEnvironmentChanged: jest.fn((listener: () => void) => {
         listeners.push(listener);
         return { dispose: jest.fn() };
@@ -4659,6 +4665,19 @@ describe("dbtNotInstalledShown", () => {
     ]);
     expect(counted()[1].interpreterId).not.toBe(counted()[0].interpreterId);
     expect(counted()[2].interpreterId).toBe(counted()[1].interpreterId);
+  });
+
+  it("counts a project's missing interpreter when the window's has dbt", async () => {
+    const { pythonEnvironment, counted } = await setup("core");
+    await pythonEnvironment.showInterpreterNotFound(GONE);
+
+    expect(counted()).toEqual([
+      {
+        reason: "interpreterNotFound",
+        interpreterId: expect.stringMatching(/^[0-9a-f]{16}$/),
+        pythonVersion: "unknown",
+      },
+    ]);
   });
 
   it("isn't sent when dbt is installed", async () => {

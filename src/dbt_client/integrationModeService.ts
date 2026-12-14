@@ -804,10 +804,10 @@ export class IntegrationModeService {
    */
   notInstalledShown(
     reason: NotInstalledReason,
+    pythonPath = this.pythonEnvironment.pythonPath,
     heldReason = this.switchHeld?.reason,
   ): void {
     try {
-      const pythonPath = this.pythonEnvironment.pythonPath;
       const key = `${reason}:${pythonPath}`;
       if (this.notInstalledCounted.has(key)) {
         return;
@@ -1665,7 +1665,7 @@ export class IntegrationModeService {
   /** Shows a held window's message where dbt Core mode cannot start. */
   private async showHeld(held: SwitchHeld): Promise<void> {
     const { text, actions, info } = heldMessage(held, "error");
-    this.notInstalledShown("dbtCoreNotFound", held.reason);
+    this.notInstalledShown("dbtCoreNotFound", undefined, held.reason);
     const answer = await answerTo(
       info
         ? window.showInformationMessage(text, ...actions)

@@ -128,9 +128,10 @@ export interface HeldSwitchNotice {
   heldWithoutPython(): HeldNote | undefined;
   /**
    * Counts an error that says dbt, or the Python it needs, is missing, as it
-   * is shown. `notifyHeldWithoutDbtCore` counts its own. Never throws.
+   * is shown. `notifyHeldWithoutDbtCore` counts its own. `pythonPath` is the
+   * interpreter the error is about, when it isn't the window's. Never throws.
    */
-  notInstalledShown(reason: NotInstalledReason): void;
+  notInstalledShown(reason: NotInstalledReason, pythonPath?: string): void;
 }
 
 export class DBTClient implements Disposable {
@@ -161,6 +162,11 @@ export class DBTClient implements Disposable {
     // this check does; its error adds the same.
     if (heldSwitchNotice) {
       pythonEnvironment.heldNotes = () => heldSwitchNotice.heldWithoutPython();
+      pythonEnvironment.interpreterNotFoundShown = (interpreterPath) =>
+        heldSwitchNotice.notInstalledShown(
+          "interpreterNotFound",
+          interpreterPath,
+        );
     }
   }
 
@@ -247,8 +253,6 @@ export class DBTClient implements Disposable {
           pythonPath &&
           (isAbsolute(pythonPath) || /[\\/]/.test(pythonPath))
         ) {
-          // A project may have shown this one already, for the same interpreter.
-          this.heldSwitchNotice?.notInstalledShown("interpreterNotFound");
           await this.pythonEnvironment.showInterpreterNotFound(pythonPath);
           return false;
         }
