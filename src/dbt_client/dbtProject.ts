@@ -215,7 +215,7 @@ export class DBTProject implements Disposable {
     requests: number;
     timer: ReturnType<typeof setTimeout>;
   };
-  // The environment variables the last check `recheck` ran started with.
+  // The environment variables dbt's process last restarted with.
   private checkedEnvironment?: EnvironmentVariables;
   // What asked for the check that is running, while `recheck` runs one.
   private runningRecheck?: RecheckTrigger;
@@ -563,7 +563,7 @@ export class DBTProject implements Disposable {
    * another workspace folder is skipped. One change can arrive as a burst of
    * notifications, so requests within RECHECK_WINDOW_MS of the first one give
    * a single check at the end of that window. A change of the environment
-   * variables that leaves them as the last such check had them is skipped: the
+   * variables that leaves them as the last restart had them is skipped: the
    * notification also comes for a file written again with the same values.
    * Never throws.
    */
@@ -635,8 +635,8 @@ export class DBTProject implements Disposable {
   }
 
   /**
-   * Whether the environment variables differ from those the last check `recheck`
-   * ran started with; true before the first one, and when they can't be read.
+   * Whether the environment variables differ from those dbt's process last
+   * restarted with; true before the first one, and when they can't be read.
    */
   private environmentChanged(): boolean {
     return (
@@ -1222,6 +1222,7 @@ export class DBTProject implements Disposable {
    * environment, then initialize, refresh the config and rebuild the manifest.
    * Settles when done; failures land in diagnostics. */
   async reparseProject(): Promise<void> {
+    this.checkedEnvironment = this.currentEnvironment();
     await this.dbtProjectIntegration.reparseProject();
   }
 

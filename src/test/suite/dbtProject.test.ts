@@ -2828,6 +2828,20 @@ describe("DBTProject Test Suite", () => {
         expect(mockProjectIntegration.reparseProject).toHaveBeenCalledTimes(2);
       });
 
+      it("checks a value put back after a re-parse by hand failed on another", async () => {
+        await started();
+        envChanged!(undefined);
+        windowPassed();
+
+        environment = { DBT_SCHEMA: "prod" };
+        await dbtProject.reparseProject();
+        environment = { DBT_SCHEMA: "dev" };
+        envChanged!(undefined);
+        windowPassed();
+
+        expect(requested()).toEqual(["envChange", "envChange"]);
+      });
+
       it("checks after every package install, whatever the values", async () => {
         await started();
         envChanged!(undefined);
