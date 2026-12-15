@@ -295,6 +295,19 @@ describe("SourceWatcherCheck", () => {
     expect(window.showInformationMessage).toHaveBeenCalledTimes(1);
   });
 
+  it("lets a newer save of a file replace one that failed, even when the newer one doesn't count", async () => {
+    // Two saves fail: VS Code never says they saved.
+    willSave({ document: { uri: fileUri(model(0, "a.sql")) } });
+    willSave({ document: { uri: fileUri(model(0, "b.sql")) } });
+    const root = projects[0].projectRoot.fsPath;
+    projects[0].getModelPaths = () => [path.join(root, "other_models")];
+    save(model(0, "a.sql"));
+    save(model(0, "b.sql"));
+    await flush();
+    expect(window.showInformationMessage).not.toHaveBeenCalled();
+    expect(projects[0].liveSubscriptions()).toBe(0);
+  });
+
   it("drops a save whose project is gone by the time it's decided", async () => {
     save(model());
     const document = { uri: fileUri(model()) };

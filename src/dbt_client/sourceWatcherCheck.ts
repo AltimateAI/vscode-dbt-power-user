@@ -98,10 +98,13 @@ export class SourceWatcherCheck implements Disposable {
 
   private willSave(event: TextDocumentWillSaveEvent): void {
     const document = event.document;
+    const file = document.uri.fsPath;
+    // A newer save of the file replaces an earlier one that never finished,
+    // whether or not this one counts.
+    this.drop(file);
     if (document.uri.scheme !== "file") {
       return;
     }
-    const file = document.uri.fsPath;
     if (!WATCHED_EXTENSIONS.includes(path.extname(file).toLowerCase())) {
       return;
     }
@@ -109,7 +112,6 @@ export class SourceWatcherCheck implements Disposable {
     if (!project?.hasParsedManifest() || !this.isWatched(project, file)) {
       return;
     }
-    this.drop(file);
     // Subscribed before the write: a change reported before VS Code says
     // the file is saved still counts.
     const save: PendingSave = {
