@@ -219,6 +219,21 @@ test("findAppBundle looks one folder down when the top has no bundle", () => {
   fs.rmSync(root, { recursive: true });
 });
 
+test("findAppBundle skips hidden folders, readable or not", () => {
+  const root = dmg({
+    ".Trashes": "dir",
+    ".hidden.app": "app",
+    "Cursor/Cursor.app": "app",
+  });
+  fs.chmodSync(path.join(root, ".Trashes"), 0o000);
+  try {
+    assert.equal(findAppBundle(root), path.join(root, "Cursor/Cursor.app"));
+  } finally {
+    fs.chmodSync(path.join(root, ".Trashes"), 0o755);
+    fs.rmSync(root, { recursive: true });
+  }
+});
+
 test("findAppBundle skips .app folders without an app inside", () => {
   const root = dmg({ "Uninstall.app": "dir", "Cursor.app": "app" });
   assert.equal(findAppBundle(root), path.join(root, "Cursor.app"));
