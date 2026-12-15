@@ -83,25 +83,30 @@ export async function showDipprMigrationNotice(
     ) {
       return;
     }
-    const isOwner =
-      !migrated &&
-      (await request.fetch<{ role_title?: string }>("users/me"))?.role_title ===
-        "Owner";
+    let action = "View Dippr workspaces";
+    let message = "This workspace has moved to Dippr";
+    if (!migrated) {
+      const user = await request.fetch<{ role_title?: unknown }>("users/me");
+      // A user without a readable role gets nothing, rather than a guess.
+      if (typeof user?.role_title !== "string") {
+        return;
+      }
+      const isOwner = user.role_title === "Owner";
+      action = isOwner ? "Migrate" : "";
+      message =
+        "Your Altimate workspace can move to Dippr." +
+        (isOwner ? "" : " Ask your Owner to move this workspace to Dippr.");
+    }
     if (accountChanged()) {
       return;
     }
-    const action = migrated ? "View Dippr workspaces" : "Migrate";
-    const message = migrated
-      ? "This workspace has moved to Dippr"
-      : "Your Altimate workspace can move to Dippr." +
-        (isOwner ? "" : " Ask your Owner to move this workspace to Dippr.");
     if (migrated) {
       // The moved notice is shown once per account.
       await globalState.update(key, Date.now());
     }
     const answer = await window.showInformationMessage(
       message,
-      ...(migrated || isOwner ? [action] : []),
+      ...(action ? [action] : []),
       "Not now",
     );
     if (accountChanged()) {
@@ -109,7 +114,7 @@ export async function showDipprMigrationNotice(
     }
     if (answer === "Not now" && !migrated) {
       await globalState.update(key, Date.now());
-    } else if (answer === action && (migrated || isOwner)) {
+    } else if (action && answer === action) {
       await env.openExternal(Uri.parse(migrateUrl));
     }
   } catch {

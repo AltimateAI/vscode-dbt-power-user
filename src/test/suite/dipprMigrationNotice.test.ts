@@ -12,7 +12,7 @@ describe("Dippr migration notice", () => {
   let state: Memento;
   let stored: Map<string, unknown>;
   let info: Record<string, unknown>;
-  let user: { role_title?: string };
+  let user: unknown;
   const show = window.showInformationMessage as jest.Mock;
 
   beforeEach(() => {
@@ -127,10 +127,10 @@ describe("Dippr migration notice", () => {
     },
   );
 
-  it.each(["Admin", "Member", undefined])(
+  it.each(["Admin", "User", "Owner (Read Only)", "owner"])(
     "asks non-Owner %s to contact Owner",
     async (role) => {
-      user.role_title = role;
+      user = { role_title: role };
       await showDipprMigrationNotice(request, state);
       expect(show).toHaveBeenCalledWith(
         "Your Altimate workspace can move to Dippr. Ask your Owner to move this workspace to Dippr.",
@@ -271,6 +271,41 @@ describe("Dippr migration notice", () => {
     expect((env.openExternal as jest.Mock).mock.calls[0][0].toString()).toBe(
       expected,
     );
+  });
+
+  it.each([
+    {},
+    [],
+    null,
+    { role_title: null },
+    { role_title: 42 },
+    { role_title: {} },
+  ])(
+    "shows nothing when users/me has no readable role: %j",
+    async (payload) => {
+      user = payload;
+      await showDipprMigrationNotice(request, state);
+      expect(request.fetch).toHaveBeenCalledWith("users/me");
+      expect(show).not.toHaveBeenCalled();
+    },
+  );
+
+  it("shows nothing and asks nothing when no instance is signed in", async () => {
+    (request.getInstanceName as jest.Mock).mockReturnValue(undefined);
+    await showDipprMigrationNotice(request, state);
+    expect(request.fetch).not.toHaveBeenCalled();
+    expect(show).not.toHaveBeenCalled();
+  });
+
+  it("keeps dismissals separate per API URL", async () => {
+    show.mockResolvedValue("Not now");
+    await showDipprMigrationNotice(request, state);
+    show.mockClear();
+    (request.getAltimateUrl as jest.Mock).mockReturnValue(
+      "https://api.enterprise.example.test",
+    );
+    await showDipprMigrationNotice(request, state);
+    expect(show).toHaveBeenCalledTimes(1);
   });
 
   it("keeps dismissals separate per tenant", async () => {
