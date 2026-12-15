@@ -1,9 +1,9 @@
 import { env, Memento, Uri, window } from "vscode";
 import { AltimateRequest } from "../altimate";
+import { secureUrl } from "./dipprSignIn";
 
 const DISMISSAL_MS = 7 * 24 * 60 * 60 * 1000;
 const STATUSES = ["not_started", "running", "failed", "migrated"];
-const LOOPBACK_HOSTS = ["localhost", "127.0.0.1", "[::1]"];
 const MIGRATE_PATH = "/settings/migrate-to-dippr";
 
 let credentialsGeneration = 0;
@@ -27,10 +27,7 @@ export function migrateToDipprUrl(frontendUrl: unknown): string | undefined {
   } catch {
     return undefined;
   }
-  const secure =
-    url.protocol === "https:" ||
-    (url.protocol === "http:" && LOOPBACK_HOSTS.includes(url.hostname));
-  if (!secure || url.username || url.password) {
+  if (!secureUrl(url) || url.username || url.password) {
     return undefined;
   }
   url.pathname = MIGRATE_PATH;
