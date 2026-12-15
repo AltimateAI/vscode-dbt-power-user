@@ -299,3 +299,29 @@ export function probeDebuggerSwitches(exe) {
 export function readIfExists(file) {
   return file && fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
 }
+
+// The app bundle in a mounted macOS dmg: the .app directory holding Contents/Resources/app/product.json,
+// at the top of the volume or one folder down. Found by contents, not name: Cursor 3.34.7's dmg calls
+// it "Grok Build.app". The dmg's "Applications" symlink isn't a directory entry, so it's skipped.
+export function findAppBundle(mount) {
+  const isApp = (dir) =>
+    dir.endsWith(".app") &&
+    fs.existsSync(path.join(dir, "Contents/Resources/app/product.json"));
+  const dirs = (dir) =>
+    fs
+      .readdirSync(dir, { withFileTypes: true })
+      .filter((e) => e.isDirectory())
+      .map((e) => path.join(dir, e.name));
+  const top = dirs(mount);
+  let found = top.filter(isApp);
+  if (found.length === 0)
+    found = top
+      .filter((d) => !d.endsWith(".app"))
+      .flatMap(dirs)
+      .filter(isApp);
+  if (found.length !== 1)
+    throw new Error(
+      `expected one app bundle in the dmg, found ${found.length} (${found.map((d) => path.relative(mount, d)).join(", ") || "none"}); top level: ${fs.readdirSync(mount).join(", ")}`,
+    );
+  return found[0];
+}

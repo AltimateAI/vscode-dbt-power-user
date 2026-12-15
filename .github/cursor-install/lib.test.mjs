@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { test } from "node:test";
 import {
   activationState,
@@ -7,6 +10,7 @@ import {
   debuggerSwitchVerdict,
   escapeData,
   escapeProperty,
+  findAppBundle,
   isInstallErrorLine,
 } from "./lib.mjs";
 
@@ -176,4 +180,65 @@ test("Chromium's generic platform failure isn't taken as acceptance", () => {
   assert.deepEqual(debuggerSwitchVerdict(output), {
     unknown: "No wl_shm object",
   });
+});
+
+// A mounted dmg's layout: app bundles (with or without product.json), plain folders, symlinks.
+function dmg(layout) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "dmg-"));
+  for (const [rel, kind] of Object.entries(layout)) {
+    const p = path.join(root, rel);
+    if (kind === "app") {
+      fs.mkdirSync(path.join(p, "Contents/Resources/app"), { recursive: true });
+      fs.writeFileSync(
+        path.join(p, "Contents/Resources/app/product.json"),
+        "{}",
+      );
+    } else if (kind === "dir") fs.mkdirSync(p, { recursive: true });
+    else if (kind === "link") fs.symlinkSync("/Applications", p);
+    else fs.writeFileSync(p, "");
+  }
+  return root;
+}
+
+test("findAppBundle finds the bundle by its contents, whatever it's called", () => {
+  for (const name of ["Cursor.app", "Grok Build.app"]) {
+    const root = dmg({
+      [name]: "app",
+      Applications: "link",
+      ".background": "dir",
+      ".DS_Store": "file",
+    });
+    assert.equal(findAppBundle(root), path.join(root, name));
+    fs.rmSync(root, { recursive: true });
+  }
+});
+
+test("findAppBundle looks one folder down when the top has no bundle", () => {
+  const root = dmg({ "Cursor/Cursor.app": "app", Applications: "link" });
+  assert.equal(findAppBundle(root), path.join(root, "Cursor/Cursor.app"));
+  fs.rmSync(root, { recursive: true });
+});
+
+test("findAppBundle skips .app folders without an app inside", () => {
+  const root = dmg({ "Uninstall.app": "dir", "Cursor.app": "app" });
+  assert.equal(findAppBundle(root), path.join(root, "Cursor.app"));
+  fs.rmSync(root, { recursive: true });
+});
+
+test("findAppBundle names what it saw when there isn't exactly one bundle", () => {
+  const none = dmg({ Applications: "link", ".background": "dir" });
+  assert.throws(
+    () => findAppBundle(none),
+    /found 0 \(none\); top level: .*Applications/,
+  );
+  fs.rmSync(none, { recursive: true });
+  const two = dmg({ "A.app": "app", "B.app": "app" });
+  assert.throws(
+    () => findAppBundle(two),
+    (e) =>
+      /found 2 \(/.test(e.message) &&
+      /A\.app/.test(e.message) &&
+      /B\.app/.test(e.message),
+  );
+  fs.rmSync(two, { recursive: true });
 });
