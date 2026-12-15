@@ -227,9 +227,14 @@ test("findAppBundle skips hidden folders, readable or not", (t) => {
     ".hidden.app": "app",
     "Cursor/Cursor.app": "app",
   });
-  // Empty, so the cleanup can still remove it.
-  fs.chmodSync(path.join(root, ".Trashes"), 0o000);
-  assert.equal(findAppBundle(root), path.join(root, "Cursor/Cursor.app"));
+  // Readable again before the cleanup: Node 24's rmSync can't remove a mode-000 folder.
+  const trashes = path.join(root, ".Trashes");
+  fs.chmodSync(trashes, 0o000);
+  try {
+    assert.equal(findAppBundle(root), path.join(root, "Cursor/Cursor.app"));
+  } finally {
+    fs.chmodSync(trashes, 0o700);
+  }
 });
 
 test("findAppBundle skips .app folders without an app inside", (t) => {
