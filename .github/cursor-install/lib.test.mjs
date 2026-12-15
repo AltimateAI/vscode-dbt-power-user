@@ -183,8 +183,10 @@ test("Chromium's generic platform failure isn't taken as acceptance", () => {
 });
 
 // A mounted dmg's layout: app bundles (with or without product.json), plain folders, symlinks.
-function dmg(layout) {
+// Removed when the test ends, whether it passed or not.
+function dmg(t, layout) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "dmg-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   for (const [rel, kind] of Object.entries(layout)) {
     const p = path.join(root, rel);
     if (kind === "app") {
@@ -200,54 +202,48 @@ function dmg(layout) {
   return root;
 }
 
-test("findAppBundle finds the bundle by its contents, whatever it's called", () => {
+test("findAppBundle finds the bundle by its contents, whatever it's called", (t) => {
   for (const name of ["Cursor.app", "Grok Build.app"]) {
-    const root = dmg({
+    const root = dmg(t, {
       [name]: "app",
       Applications: "link",
       ".background": "dir",
       ".DS_Store": "file",
     });
     assert.equal(findAppBundle(root), path.join(root, name));
-    fs.rmSync(root, { recursive: true });
   }
 });
 
-test("findAppBundle looks one folder down when the top has no bundle", () => {
-  const root = dmg({ "Cursor/Cursor.app": "app", Applications: "link" });
-  assert.equal(findAppBundle(root), path.join(root, "Cursor/Cursor.app"));
-  fs.rmSync(root, { recursive: true });
+test("findAppBundle looks one folder down only when the top has no bundle", (t) => {
+  const nested = dmg(t, { "Cursor/Cursor.app": "app", Applications: "link" });
+  assert.equal(findAppBundle(nested), path.join(nested, "Cursor/Cursor.app"));
+  const both = dmg(t, { "Cursor.app": "app", "Extras/Other.app": "app" });
+  assert.equal(findAppBundle(both), path.join(both, "Cursor.app"));
 });
 
-test("findAppBundle skips hidden folders, readable or not", () => {
-  const root = dmg({
+test("findAppBundle skips hidden folders, readable or not", (t) => {
+  const root = dmg(t, {
     ".Trashes": "dir",
     ".hidden.app": "app",
     "Cursor/Cursor.app": "app",
   });
+  // Empty, so the cleanup can still remove it.
   fs.chmodSync(path.join(root, ".Trashes"), 0o000);
-  try {
-    assert.equal(findAppBundle(root), path.join(root, "Cursor/Cursor.app"));
-  } finally {
-    fs.chmodSync(path.join(root, ".Trashes"), 0o755);
-    fs.rmSync(root, { recursive: true });
-  }
+  assert.equal(findAppBundle(root), path.join(root, "Cursor/Cursor.app"));
 });
 
-test("findAppBundle skips .app folders without an app inside", () => {
-  const root = dmg({ "Uninstall.app": "dir", "Cursor.app": "app" });
+test("findAppBundle skips .app folders without an app inside", (t) => {
+  const root = dmg(t, { "Uninstall.app": "dir", "Cursor.app": "app" });
   assert.equal(findAppBundle(root), path.join(root, "Cursor.app"));
-  fs.rmSync(root, { recursive: true });
 });
 
-test("findAppBundle names what it saw when there isn't exactly one bundle", () => {
-  const none = dmg({ Applications: "link", ".background": "dir" });
+test("findAppBundle names what it saw when there isn't exactly one bundle", (t) => {
+  const none = dmg(t, { Applications: "link", ".background": "dir" });
   assert.throws(
     () => findAppBundle(none),
     /found 0 \(none\); top level: .*Applications/,
   );
-  fs.rmSync(none, { recursive: true });
-  const two = dmg({ "A.app": "app", "B.app": "app" });
+  const two = dmg(t, { "A.app": "app", "B.app": "app" });
   assert.throws(
     () => findAppBundle(two),
     (e) =>
@@ -255,5 +251,4 @@ test("findAppBundle names what it saw when there isn't exactly one bundle", () =
       /A\.app/.test(e.message) &&
       /B\.app/.test(e.message),
   );
-  fs.rmSync(two, { recursive: true });
 });

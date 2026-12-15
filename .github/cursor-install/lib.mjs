@@ -301,9 +301,10 @@ export function readIfExists(file) {
 }
 
 // The app bundle in a mounted macOS dmg: the .app directory holding Contents/Resources/app/product.json,
-// at the top of the volume or one folder down. Found by contents, not name: Cursor 3.34.7's dmg calls
-// it "Grok Build.app". The dmg's "Applications" symlink isn't a directory entry, so it's skipped, and
-// so are hidden folders (.background, and .Trashes or .fseventsd, which may not be readable).
+// at the top of the volume or, when the top has none, one folder down. Found by contents, not name:
+// Cursor 3.34.7's dmg calls it "Grok Build.app". The dmg's "Applications" symlink isn't a directory
+// entry, so it's skipped, and so are hidden folders (.background, and .Trashes or .fseventsd, which
+// may not be readable).
 export function findAppBundle(mount) {
   const isApp = (dir) =>
     dir.endsWith(".app") &&
