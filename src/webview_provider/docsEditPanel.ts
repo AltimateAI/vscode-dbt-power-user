@@ -1113,6 +1113,9 @@ export class DocsEditViewPanel implements WebviewViewProvider {
       }
 
       writeFileSync(patchPath, stringify(parsedDocFile, { lineWidth: 0 }));
+      // So the new lines or file show even where file change events don't
+      // arrive; the project still parses once where they do.
+      projectByFilePath.parseUnlessWatcherReports();
     } catch (error) {
       this.transmitError();
       this.telemetry.sendTelemetryError(

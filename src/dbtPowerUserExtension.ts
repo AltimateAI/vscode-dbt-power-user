@@ -20,6 +20,7 @@ import {
   readConfiguredDbtIntegration,
 } from "./dbt_client/integrationMode";
 import { IntegrationModeService } from "./dbt_client/integrationModeService";
+import { SourceWatcherCheck } from "./dbt_client/sourceWatcherCheck";
 import { DefinitionProviders } from "./definition_provider";
 import { DocumentFormattingEditProviders } from "./document_formatting_edit_provider";
 import { HoverProviders } from "./hover_provider";
@@ -128,6 +129,7 @@ export class DBTPowerUserExtension implements Disposable {
     private whatsNewPanel: WhatsNewPanel,
     private altimateConnectService: AltimateConnectService,
     private integrationModeService: IntegrationModeService,
+    private sourceWatcherCheck: SourceWatcherCheck,
   ) {
     this.disposables.push(
       this.dbtProjectContainer,
@@ -150,6 +152,7 @@ export class DBTPowerUserExtension implements Disposable {
       this.whatsNewPanel,
       this.altimateConnectService,
       this.integrationModeService,
+      this.sourceWatcherCheck,
     );
   }
 
