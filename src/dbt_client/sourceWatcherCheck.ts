@@ -62,7 +62,8 @@ export class SourceWatcherCheck implements Disposable {
 
   private disposables: Disposable[] = [];
   private pending = new Map<string, PendingSave>();
-  private timers = new Set<NodeJS.Timeout>();
+  /** Saves waiting for their decision: the timer and its subscription. */
+  private timers = new Map<NodeJS.Timeout, Disposable>();
   /** Missed saves in a row, by project root. */
   private misses = new Map<string, number>();
   /** Project roots suggested to this session. */
@@ -85,8 +86,9 @@ export class SourceWatcherCheck implements Disposable {
       clearTimeout(save.expiry);
     }
     this.pending.clear();
-    for (const timer of this.timers) {
+    for (const [timer, subscription] of this.timers) {
       clearTimeout(timer);
+      subscription.dispose();
     }
     this.timers.clear();
     while (this.disposables.length) {
@@ -137,9 +139,15 @@ export class SourceWatcherCheck implements Disposable {
     const timer = setTimeout(() => {
       this.timers.delete(timer);
       save.subscription.dispose();
+      // The project may have gone (its folder removed) while this waited.
+      if (
+        this.dbtProjectContainer.findDBTProject(document.uri) !== save.project
+      ) {
+        return;
+      }
       this.record(save.project, file, save.heard);
     }, save.project.getDebounceForRebuildManifest() + SourceWatcherCheck.GRACE_MS);
-    this.timers.add(timer);
+    this.timers.set(timer, save.subscription);
   }
 
   private drop(file: string): void {

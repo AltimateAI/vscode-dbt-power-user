@@ -22,9 +22,25 @@ function fakeProject(root: string, name = path.basename(root)) {
   for (const dir of ["models", "macros", "seeds", "target", "dbt_packages"]) {
     mkdirSync(path.join(root, dir), { recursive: true });
   }
+  let live = 0;
   return {
     projectRoot: Uri.file(root),
-    onSourceFileChanged: changed.event,
+    onSourceFileChanged: (listener: () => void) => {
+      const subscription = changed.event(listener);
+      let disposed = false;
+      live++;
+      return {
+        dispose: () => {
+          if (!disposed) {
+            disposed = true;
+            live--;
+            subscription.dispose();
+          }
+        },
+      };
+    },
+    /** Subscriptions to `onSourceFileChanged` not disposed yet. */
+    liveSubscriptions: () => live,
     /** The source watcher reports a change. */
     report: () => changed.fire(),
     hasParsedManifest: jest.fn(() => true),
@@ -137,6 +153,9 @@ describe("SourceWatcherCheck", () => {
 
   afterEach(() => {
     check.dispose();
+    for (const project of projects) {
+      expect(project.liveSubscriptions()).toBe(0);
+    }
     jest.useRealTimers();
     rmSync(dir, { recursive: true, force: true });
   });
@@ -274,6 +293,19 @@ describe("SourceWatcherCheck", () => {
     save(model(1));
     await flush();
     expect(window.showInformationMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops a save whose project is gone by the time it's decided", async () => {
+    save(model());
+    const document = { uri: fileUri(model()) };
+    willSave({ document });
+    writeFileSync(model(), "select 'last'\n");
+    didSave(document);
+    const [removed] = projects.splice(0, 1);
+    jest.advanceTimersByTime(WAIT_MS);
+    await flush();
+    expect(window.showInformationMessage).not.toHaveBeenCalled();
+    expect(removed.liveSubscriptions()).toBe(0);
   });
 
   it("decides nothing once disposed", async () => {
