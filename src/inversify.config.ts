@@ -1456,6 +1456,7 @@ container
     return new SourceWatcherCheck(
       context.container.get(DBTProjectContainer),
       context.container.get(TelemetryService),
+      context.container.get("DBTTerminal"),
     );
   })
   .inSingletonScope();

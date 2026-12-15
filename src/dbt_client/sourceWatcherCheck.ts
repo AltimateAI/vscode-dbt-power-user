@@ -1,3 +1,4 @@
+import { DBTTerminal } from "@altimateai/dbt-integration";
 import { statSync } from "fs";
 import * as path from "path";
 import {
@@ -69,6 +70,7 @@ export class SourceWatcherCheck implements Disposable {
   constructor(
     private dbtProjectContainer: DBTProjectContainer,
     private telemetry: TelemetryService,
+    private terminal: DBTTerminal,
   ) {
     this.disposables.push(
       workspace.onWillSaveTextDocument((event) => this.willSave(event)),
@@ -134,7 +136,7 @@ export class SourceWatcherCheck implements Disposable {
     const timer = setTimeout(() => {
       this.timers.delete(timer);
       save.subscription.dispose();
-      this.record(save.project, save.heard);
+      this.record(save.project, file, save.heard);
     }, save.project.getDebounceForRebuildManifest() + SourceWatcherCheck.GRACE_MS);
     this.timers.add(timer);
   }
@@ -165,7 +167,7 @@ export class SourceWatcherCheck implements Disposable {
     );
   }
 
-  private record(project: DBTProject, heard: boolean): void {
+  private record(project: DBTProject, file: string, heard: boolean): void {
     const root = project.projectRoot.fsPath;
     if (heard) {
       this.misses.set(root, 0);
@@ -173,6 +175,10 @@ export class SourceWatcherCheck implements Disposable {
     }
     const misses = (this.misses.get(root) ?? 0) + 1;
     this.misses.set(root, misses);
+    this.terminal.debug(
+      "SourceWatcherCheck",
+      `No file change reported for the save of ${file} in ${root} (${misses} in a row)`,
+    );
     if (
       misses >= SourceWatcherCheck.MISSES_TO_SUGGEST &&
       !this.suggested.has(root)
@@ -190,6 +196,10 @@ export class SourceWatcherCheck implements Disposable {
     ) {
       return;
     }
+    this.terminal.debug(
+      "SourceWatcherCheck",
+      `Suggesting a re-parse of ${project.projectRoot.fsPath}`,
+    );
     this.telemetry.sendTelemetryEvent("sourceWatcherSilent", {
       action: "shown",
     });

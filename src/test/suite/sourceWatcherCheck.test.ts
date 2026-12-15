@@ -60,6 +60,7 @@ describe("SourceWatcherCheck", () => {
     setToGlobalState: AnyMock;
   };
   let telemetry: { sendTelemetryEvent: AnyMock };
+  let terminal: { debug: AnyMock };
   let check: SourceWatcherCheck;
   let willSave: (event: {
     document: { uri: ReturnType<typeof fileUri> };
@@ -118,7 +119,12 @@ describe("SourceWatcherCheck", () => {
       ),
     };
     telemetry = { sendTelemetryEvent: jest.fn() };
-    check = new SourceWatcherCheck(container as never, telemetry as never);
+    terminal = { debug: jest.fn() };
+    check = new SourceWatcherCheck(
+      container as never,
+      telemetry as never,
+      terminal as never,
+    );
     const lastListener = (subscribe: unknown) => {
       const calls = (subscribe as jest.Mock).mock.calls;
       return calls[calls.length - 1][0];
