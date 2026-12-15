@@ -62,4 +62,73 @@ describe("PythonEnvironment.initialize", () => {
     expect(activate).toHaveBeenCalledTimes(2);
     expect(env.pythonPath).toBe("/venv/bin/python");
   });
+
+  it("makes environment variable reads safe before initialization", () => {
+    const env = new PythonEnvironment({
+      debug: jest.fn(),
+      warn: jest.fn(),
+    } as any);
+    const pathKey =
+      Object.keys(process.env).find((key) => key.toUpperCase() === "PATH") ??
+      "PATH";
+    expect(env.getEnvironmentVariables()[pathKey]).toBe(process.env[pathKey]);
+    expect(env.pythonPath).toBe("");
+  });
+
+  it("waits for initialization in printEnvVars", async () => {
+    const log = jest.fn();
+    const env = new PythonEnvironment({
+      debug: jest.fn(),
+      warn: jest.fn(),
+      show: jest.fn(async () => true),
+      log,
+    } as any);
+    let resolveDetails: ((value: typeof details) => void) | undefined;
+    (env as any).activatePythonExtension = jest.fn(
+      () =>
+        new Promise<typeof details>((resolve) => {
+          resolveDetails = resolve;
+        }),
+    );
+    const printing = env.printEnvVars();
+    await Promise.resolve();
+    expect(log).not.toHaveBeenCalled();
+    resolveDetails!({
+      ...details,
+      getEnvVars: () => ({
+        vars: { WAIT_TEST: "ready" },
+        sources: { WAIT_TEST: "process" },
+      }),
+    });
+    await printing;
+    expect(log).toHaveBeenCalledWith("WAIT_TEST=ready\t\tsource:process\r\n");
+  });
+
+  it("shows a clear error when initialization fails", async () => {
+    const env = new PythonEnvironment({
+      debug: jest.fn(),
+      warn: jest.fn(),
+      show: jest.fn(async () => true),
+      log: jest.fn(),
+    } as any);
+    (env as any).activatePythonExtension = jest.fn(async () => {
+      throw new Error("activation failed");
+    });
+    await expect(env.printEnvVars()).rejects.toThrow(
+      "Python environment isn't ready yet: activation failed",
+    );
+  });
+
+  it("makes environment reads safe when initialization never completes", async () => {
+    const env = new PythonEnvironment({
+      debug: jest.fn(),
+      warn: jest.fn(),
+    } as any);
+    (env as any).activatePythonExtension = jest.fn(
+      () => new Promise<never>(() => {}),
+    );
+    await expect((env as any).waitForInitialization(5)).rejects.toThrow(
+      "Python environment isn't ready yet: initialization timed out",
+    );
+  });
 });

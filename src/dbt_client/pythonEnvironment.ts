@@ -213,12 +213,14 @@ export class PythonEnvironment {
 
   async printEnvVars(workspaceFolder?: WorkspaceFolder) {
     await this.dbtTerminal.show(true);
-    if (!this.executionDetails) {
+    await this.waitForInitialization();
+    const executionDetails = this.executionDetails;
+    if (!executionDetails) {
       throw new Error(
-        "executionDetails is undefined, cannot retrieve environment variables",
+        "Python environment isn't ready yet: environment details are unavailable",
       );
     }
-    const { vars, sources } = this.executionDetails.getEnvVars(workspaceFolder);
+    const { vars, sources } = executionDetails.getEnvVars(workspaceFolder);
     this.dbtTerminal.log("Printing environment variables...\r\n");
     for (const key in vars) {
       this.dbtTerminal.log(`${key}=${vars[key]}\t\tsource:${sources[key]}\r\n`);
@@ -269,7 +271,7 @@ export class PythonEnvironment {
         );
       }
     }
-    const selected = this.executionDetails!.getPythonPath(folder?.uri);
+    const selected = this.executionDetails?.getPythonPath(folder?.uri) ?? "";
     return this.fallback?.missing === selected ? this.fallback.path : selected;
   }
 
@@ -446,9 +448,9 @@ export class PythonEnvironment {
     workspaceFolder?: WorkspaceFolder,
   ): EnvironmentVariables {
     if (!this.executionDetails) {
-      throw new Error(
-        "executionDetails is undefined, cannot retrieve environment variables",
-      );
+      // This is synchronous and called during activation; use the process
+      // and terminal environment until the Python extension is ready.
+      return this.collectEnvVars(workspaceFolder).vars;
     }
     return this.executionDetails.getEnvVars(workspaceFolder).vars;
   }
@@ -498,6 +500,37 @@ export class PythonEnvironment {
         });
     }
     await this.initialization;
+  }
+
+  /** Wait for the shared initialization before reading environment details. */
+  private async waitForInitialization(timeoutMs = 10_000): Promise<void> {
+    if (this.executionDetails) {
+      return;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        this.initialize(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error("initialization timed out")),
+            timeoutMs,
+          );
+        }),
+      ]);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new Error(`Python environment isn't ready yet: ${reason}`);
+    } finally {
+      if (timer) {
+        clearTimeout(timer);
+      }
+    }
+    if (!this.executionDetails) {
+      throw new Error(
+        "Python environment isn't ready yet: initialization finished without environment details",
+      );
+    }
   }
 
   /** A change that arrives while an earlier one is still resolving supersedes
