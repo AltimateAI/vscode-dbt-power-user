@@ -225,11 +225,13 @@ describe("SourceWatcherCheck", () => {
     expect(window.showInformationMessage).not.toHaveBeenCalled();
   });
 
-  it("leaves out the target and packages paths inside a source path", async () => {
+  it("leaves out the target and packages paths and package-lock.yml inside a source path", async () => {
     const root = projects[0].projectRoot.fsPath;
     projects[0].getModelPaths = () => [root];
     save(path.join(root, "target", "compiled.sql"));
     save(path.join(root, "dbt_packages", "pkg.sql"));
+    save(path.join(root, "package-lock.yml"));
+    save(path.join(root, "package-lock.yml"));
     await flush();
     expect(window.showInformationMessage).not.toHaveBeenCalled();
 

@@ -38,7 +38,8 @@ interface PendingSave {
  * never sees the suggestion:
  * - the project has parsed (its watchers start right after the first parse);
  * - the file is a .sql/.yml/.yaml/.csv in one of its model, macro or seed
- *   paths, and not in its target or packages path: what the watcher watches;
+ *   paths, and not in its target or packages path or its package-lock.yml:
+ *   what the watcher watches;
  * - the file's mtime or size differs after the save from just before it,
  *   the same test the watcher applies, so nothing was written means nothing
  *   is expected;
@@ -157,9 +158,11 @@ export class SourceWatcherCheck implements Disposable {
       ...(project.getMacroPaths() ?? []),
       ...(project.getSeedPaths() ?? []),
     ];
+    // The paths dbt writes, which the watcher skips.
     const written = [
       project.getTargetPath(),
       project.getPackageInstallPath(),
+      path.join(project.projectRoot.fsPath, "package-lock.yml"),
     ].filter((p): p is string => typeof p === "string" && p.length > 0);
     return (
       sourcePaths.some((sourcePath) => isPathInside(file, sourcePath)) &&
