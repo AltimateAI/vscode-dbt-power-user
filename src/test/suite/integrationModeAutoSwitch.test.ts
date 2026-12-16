@@ -179,6 +179,8 @@ function service({
   switchGate = "none" as SwitchGate | "none" | "shipped",
   // What the trial parse returns; "never": it does not finish.
   trial = undefined as FusionTrialResult | "never" | undefined,
+  // The Python version the Python extension read, and the interpreter it read it for.
+  pythonVersion = undefined as { of: string; version: string } | undefined,
   // The record in the user's home; a fresh, missing file unless given.
   recordFile = freshRecordFile() as string | (() => string),
 } = {}) {
@@ -216,6 +218,8 @@ function service({
       pythonPath: pythonPath ?? (pythonExtensionAvailable ? extensionPath : ""),
       pythonPathFromOverride: pythonPath !== undefined,
       pythonExtensionAvailable,
+      pythonVersionOf: (interpreter: string) =>
+        interpreter === pythonVersion?.of ? pythonVersion.version : undefined,
       getEnvironmentVariables: (folder?: { uri: { fsPath: string } }) =>
         folder ? { ...env, ...folderEnv[folder.uri.fsPath] } : env,
     } as never,
@@ -384,6 +388,7 @@ describe("IntegrationModeService.resolve", () => {
         adapterTypes: "",
         // Switched without a gate here; the shipped gate needs a passed trial.
         trial: "none",
+        pythonVersion: "unknown",
       },
     );
     expect(telemetry.setTelemetryCustomAttribute).toHaveBeenCalledWith(
@@ -422,6 +427,7 @@ describe("IntegrationModeService.resolve", () => {
         dbtCoreCheck: "importable",
         fusionAdapterCheck: "noProjects",
         adapterTypes: "",
+        pythonVersion: "unknown",
       },
     );
     expect(telemetry.sendTelemetryEvent).not.toHaveBeenCalledWith(
@@ -1049,6 +1055,7 @@ describe("DBTClient in a window held in dbt Core mode", () => {
     const notice = {
       notifyHeldWithoutDbtCore: jest.fn(() => Promise.resolve(held)),
       heldWithoutPython: jest.fn(() => undefined),
+      notInstalledShown: jest.fn(),
     };
     const dbtClient = new DBTClient(
       {
@@ -1129,6 +1136,7 @@ describe("DBTClient in a window held in dbt Core mode", () => {
       const notice = {
         notifyHeldWithoutDbtCore: jest.fn(() => Promise.resolve(held)),
         heldWithoutPython: jest.fn(() => (held ? offer : undefined)),
+        notInstalledShown: jest.fn(),
       };
       const pythonEnvironment: {
         pythonPath: string;
@@ -1840,6 +1848,7 @@ describe("IntegrationModeService.resolve: the adapter check", () => {
         dbtCoreCheck: "notInstalled",
         fusionAdapterCheck: "unsupported",
         adapterTypes: "sqlserver",
+        pythonVersion: "unknown",
       },
     );
     expect(terminal.info).toHaveBeenCalledWith(
@@ -4324,4 +4333,373 @@ describe("the safe switch to dbt Fusion", () => {
       );
     });
   });
+});
+
+/**
+ * The interpreter on the switch, hold and trial events: an id two windows of
+ * one install share, which can't be turned back into a path, and the Python
+ * version, only when it was read for that interpreter.
+ */
+describe("the interpreter on the integration mode events", () => {
+  const VENV = "/home/jane.doe/work/shop/.venv/bin/python";
+  const PARSED: FusionTrialResult = {
+    outcome: "parsed",
+    projects: [],
+    durationMs: 5,
+  };
+  const EVENTS: [string, Parameters<typeof service>[0]][] = [
+    ["dbtIntegrationAutoSwitched", {}],
+    ["dbtIntegrationSwitchHeld", { dbtCore: IMPORTABLE }],
+    [
+      "dbtIntegrationFusionTrial",
+      {
+        switchGate: "trial",
+        trial: PARSED,
+        projectFiles: { "/work": ["/work/shop/dbt_project.yml"] },
+      },
+    ],
+  ];
+
+  async function sent(
+    event: string,
+    options: Parameters<typeof service>[0],
+    globalState?: unknown,
+  ): Promise<Record<string, string>> {
+    (workspace as { workspaceFolders: unknown }).workspaceFolders = [
+      { uri: Uri.file("/work"), name: "work", index: 0 },
+    ];
+    const { svc, telemetry } = service({ extensionPath: VENV, ...options });
+    await svc.resolve(new FakeMemento() as never, globalState as never);
+    await new Promise((resolve) => setImmediate(resolve));
+    const calls = telemetry.sendTelemetryEvent.mock.calls.filter(
+      ([name]) => name === event,
+    );
+    expect(calls).toHaveLength(1);
+    return calls[0][1] as Record<string, string>;
+  }
+
+  it.each(EVENTS)("%s carries its id and version", async (event, options) => {
+    const properties = await sent(
+      event,
+      {
+        ...options,
+        pythonVersion: { of: VENV, version: "3.12.4.final.0" },
+      },
+      new FakeMemento(),
+    );
+    // Short hex: nothing VS Code's telemetry redaction matches.
+    expect(properties.interpreterId).toMatch(/^[0-9a-f]{16}$/);
+    expect(properties.pythonVersion).toBe("3.12");
+    expect(JSON.stringify(properties)).not.toMatch(/[\\/]|jane|shop/);
+  });
+
+  const heldWith = (
+    globalState: unknown,
+    options: Parameters<typeof service>[0] = {},
+  ) =>
+    sent(
+      "dbtIntegrationSwitchHeld",
+      { dbtCore: IMPORTABLE, ...options },
+      globalState,
+    );
+
+  it("gives one interpreter one id in two windows of an install", async () => {
+    const install = new FakeMemento();
+    const first = await heldWith(install);
+    const second = await heldWith(install);
+    const other = await heldWith(install, { extensionPath: "/usr/bin/python" });
+
+    expect(second.interpreterId).toBe(first.interpreterId);
+    expect(other.interpreterId).toMatch(/^[0-9a-f]{16}$/);
+    expect(other.interpreterId).not.toBe(first.interpreterId);
+  });
+
+  it("gives it another id on another install", async () => {
+    const first = await heldWith(new FakeMemento());
+    const second = await heldWith(new FakeMemento());
+
+    expect(first.interpreterId).toMatch(/^[0-9a-f]{16}$/);
+    expect(second.interpreterId).toMatch(/^[0-9a-f]{16}$/);
+    expect(second.interpreterId).not.toBe(first.interpreterId);
+  });
+
+  it("replaces a saved salt it can't use", async () => {
+    const install = new FakeMemento();
+    await install.update("dbtPowerUser.interpreterSalt", "");
+    expect((await heldWith(install)).interpreterId).toMatch(/^[0-9a-f]{16}$/);
+    expect(install.get("dbtPowerUser.interpreterSalt")).toMatch(
+      /^[0-9a-f]{64}$/,
+    );
+  });
+
+  it("still sends an id when the salt can't be saved", async () => {
+    const readOnly = new FakeMemento();
+    readOnly.update = () => Promise.reject(new Error("read-only"));
+    expect((await heldWith(readOnly)).interpreterId).toMatch(/^[0-9a-f]{16}$/);
+  });
+
+  it("leaves the id out without globalState", async () => {
+    const properties = await heldWith(undefined, {
+      pythonVersion: { of: VENV, version: "3.12.4" },
+    });
+    expect(properties).not.toHaveProperty("interpreterId");
+    expect(properties.pythonVersion).toBe("3.12");
+  });
+
+  it.each([
+    ["no interpreter", { pythonExtensionAvailable: false }],
+    ["a bare command", { pythonPath: "python3", dbtCore: IMPORTABLE }],
+  ])("leaves the id out for %s", async (_name, options) => {
+    const properties = await sent(
+      "dbtCore" in options
+        ? "dbtIntegrationSwitchHeld"
+        : "dbtIntegrationAutoSwitched",
+      { ...options, pythonVersion: { of: "python3", version: "3.12.4" } },
+      new FakeMemento(),
+    );
+    expect(properties).not.toHaveProperty("interpreterId");
+    expect(properties.pythonVersion).toBe("unknown");
+  });
+
+  it.each([
+    ["read for another interpreter", { of: "/usr/bin/python", version: "3.9" }],
+    ["not read", undefined],
+    ["not a version", { of: VENV, version: "/opt/3.12/bin" }],
+  ])("sends an unknown version when it was %s", async (_name, version) => {
+    const properties = await heldWith(new FakeMemento(), {
+      pythonVersion: version,
+    });
+    expect(properties.pythonVersion).toBe("unknown");
+  });
+
+  it("sends the event even when globalState fails", async () => {
+    const broken = new FakeMemento();
+    const get = broken.get.bind(broken);
+    broken.get = ((key: string, fallback?: unknown) => {
+      if (key === "dbtPowerUser.interpreterSalt") {
+        throw new Error("storage is gone");
+      }
+      return get(key, fallback);
+    }) as never;
+    const properties = await heldWith(broken);
+    expect(properties).toMatchObject({ reason: "dbtCore" });
+    expect(properties).not.toHaveProperty("interpreterId");
+  });
+});
+
+/**
+ * `dbtNotInstalledShown`: each error that says dbt, or the Python it needs, is
+ * missing is counted as it is shown, once per reason and interpreter.
+ */
+describe("dbtNotInstalledShown", () => {
+  // Exists, so it counts as an interpreter that is there.
+  const PRESENT = process.execPath;
+  const GONE = "/home/jane.doe/gone/.venv/bin/python";
+
+  async function setup(
+    mode: string,
+    environment: {
+      pythonPath?: string;
+      isPython3?: boolean;
+      pythonExtensionAvailable?: boolean;
+    } = {},
+    { held = false }: { held?: boolean } = {},
+  ) {
+    const pythonEnvironment = {
+      initialize: () => Promise.resolve(),
+      pythonPath: PRESENT,
+      pythonPathFromOverride: false,
+      isPython3: true,
+      pythonExtensionAvailable: true,
+      interpreterNotFoundShown: undefined as
+        | ((interpreterPath: string) => void)
+        | undefined,
+      pythonVersionOf: (interpreter: string) =>
+        interpreter === PRESENT ? "3.11.9" : undefined,
+      refreshPythonVersion: () => Promise.resolve(),
+      getEnvironmentVariables: () => ({ PATH: "" }),
+      showInterpreterNotFound: jest.fn((interpreterPath: string) => {
+        pythonEnvironment.interpreterNotFoundShown?.(interpreterPath);
+        return Promise.resolve();
+      }),
+      onPythonEnvironmentChanged: jest.fn((listener: () => void) => {
+        listeners.push(listener);
+        return { dispose: jest.fn() };
+      }),
+      ...environment,
+    };
+    const listeners: (() => void)[] = [];
+    const telemetry = {
+      sendTelemetryEvent: jest.fn(),
+      sendTelemetryError: jest.fn(),
+      setTelemetryCustomAttribute: jest.fn(),
+    };
+    const svc = new IntegrationModeService(
+      pythonEnvironment as never,
+      telemetry as never,
+      { info: jest.fn(), debug: jest.fn() } as never,
+      {
+        findBinary: () => Promise.resolve(held ? V2 : undefined),
+        probeDbtCore: () => Promise.resolve(unknownBecause("timeout")),
+        findProjectFiles: () => Promise.resolve([]),
+        runTrial: jest.fn(),
+      } as never,
+      undefined,
+      "none",
+      freshRecordFile,
+    );
+    if (mode !== "core") {
+      useSetting({ workspaceValue: mode });
+    }
+    await svc.resolve(new FakeMemento() as never, new FakeMemento() as never);
+    setEffectiveDbtIntegrationMode(mode);
+    const dbtClient = new DBTClient(
+      pythonEnvironment as never,
+      (() => ({ detectDBT: () => Promise.resolve(false) })) as never,
+      svc,
+    );
+    return {
+      dbtClient,
+      telemetry,
+      pythonEnvironment,
+      changed: () => listeners.forEach((listener) => listener()),
+      counted: () =>
+        telemetry.sendTelemetryEvent.mock.calls
+          .filter(([name]) => name === "dbtNotInstalledShown")
+          .map(([, properties]) => properties as Record<string, string>),
+    };
+  }
+  const settle = async () => {
+    for (let i = 0; i < 5; i++) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  };
+  // Nobody answers: an event sent only after the answer is never sent.
+  beforeEach(() => {
+    (window.showErrorMessage as jest.Mock).mockReturnValue(
+      new Promise(() => undefined),
+    );
+  });
+  afterEach(() => {
+    (window.showErrorMessage as jest.Mock).mockReset();
+  });
+
+  it.each([
+    [
+      "pythonExtensionMissing",
+      "core",
+      { pythonExtensionAvailable: false, pythonPath: "" },
+    ],
+    ["noInterpreter", "core", { pythonPath: "" }],
+    ["interpreterNotFound", "core", { pythonPath: GONE }],
+    ["notPython3", "core", { isPython3: false }],
+    ["dbtCoreNotFound", "core", {}],
+    ["dbtCoreNotFound", "corecommand", {}],
+    ["dbtCloudCliNotFound", "cloud", {}],
+    ["dbtFusionNotFound", "fusion", {}],
+  ])(
+    "is sent with %s in %s mode, before the answer",
+    async (reason, mode, environment) => {
+      const { dbtClient, counted, pythonEnvironment } = await setup(
+        mode,
+        environment,
+      );
+      await dbtClient.detectDBT();
+      await settle();
+
+      expect(counted()).toHaveLength(1);
+      const [properties] = counted();
+      expect(properties.reason).toBe(reason);
+      expect(properties).not.toHaveProperty("heldReason");
+      expect(properties.pythonVersion).toBe(
+        pythonEnvironment.pythonPath === PRESENT ? "3.11" : "unknown",
+      );
+      if (pythonEnvironment.pythonPath) {
+        expect(properties.interpreterId).toMatch(/^[0-9a-f]{16}$/);
+      } else {
+        expect(properties).not.toHaveProperty("interpreterId");
+      }
+      expect(JSON.stringify(properties)).not.toMatch(/[\\/]|jane/);
+    },
+  );
+
+  it("carries why a held window was held", async () => {
+    const { dbtClient, counted } = await setup("core", {}, { held: true });
+    await dbtClient.detectDBT();
+    await settle();
+
+    expect(window.showErrorMessage).toHaveBeenCalledTimes(1);
+    expect(counted()).toEqual([
+      expect.objectContaining({
+        reason: "dbtCoreNotFound",
+        heldReason: "dbtCoreUnknown",
+      }),
+    ]);
+  });
+
+  it("is sent once per reason and interpreter, however often dbt is detected", async () => {
+    const { dbtClient, counted, changed, pythonEnvironment } =
+      await setup("core");
+    await dbtClient.detectDBT();
+    await dbtClient.detectDBT();
+    changed();
+    await settle();
+    expect(counted()).toHaveLength(1);
+
+    // Another interpreter, then another reason for it, then the first again.
+    pythonEnvironment.pythonPath = __filename;
+    changed();
+    await settle();
+    pythonEnvironment.isPython3 = false;
+    changed();
+    await settle();
+    pythonEnvironment.pythonPath = PRESENT;
+    pythonEnvironment.isPython3 = true;
+    changed();
+    await settle();
+
+    expect(counted().map(({ reason }) => reason)).toEqual([
+      "dbtCoreNotFound",
+      "dbtCoreNotFound",
+      "notPython3",
+    ]);
+    expect(counted()[1].interpreterId).not.toBe(counted()[0].interpreterId);
+    expect(counted()[2].interpreterId).toBe(counted()[1].interpreterId);
+  });
+
+  it("counts a project's missing interpreter when the window's has dbt", async () => {
+    const { pythonEnvironment, counted } = await setup("core");
+    await pythonEnvironment.showInterpreterNotFound(GONE);
+
+    expect(counted()).toEqual([
+      {
+        reason: "interpreterNotFound",
+        interpreterId: expect.stringMatching(/^[0-9a-f]{16}$/),
+        pythonVersion: "unknown",
+      },
+    ]);
+  });
+
+  it("isn't sent when dbt is installed", async () => {
+    const { dbtClient, counted } = await setup("core");
+    (
+      dbtClient as unknown as { dbtDetectionFactory: unknown }
+    ).dbtDetectionFactory = () => ({ detectDBT: () => Promise.resolve(true) });
+    await dbtClient.detectDBT();
+    await settle();
+    expect(counted()).toHaveLength(0);
+  });
+
+  it.each([[false], [true]])(
+    "shows the error when telemetry fails (held: %s)",
+    async (held) => {
+      const { dbtClient, telemetry } = await setup("core", {}, { held });
+      telemetry.sendTelemetryEvent.mockImplementation(() => {
+        throw new Error("telemetry down");
+      });
+      await dbtClient.detectDBT();
+      await settle();
+      expect(window.showErrorMessage).toHaveBeenCalledTimes(1);
+    },
+  );
 });

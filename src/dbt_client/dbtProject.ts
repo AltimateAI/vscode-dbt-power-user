@@ -1,4 +1,4 @@
-import { existsSync, writeFileSync } from "fs";
+import { existsSync, statSync, writeFileSync } from "fs";
 
 import {
   Catalog,
@@ -73,6 +73,10 @@ import { SharedStateService } from "../services/sharedStateService";
 import { TelemetryService } from "../telemetry";
 import { dbtEnvironmentProperties } from "../telemetry/dbtEnvironment";
 import { TelemetryEvents } from "../telemetry/events";
+import {
+  fusionParseResult,
+  shouldReportFusionParse,
+} from "../telemetry/fusionParse";
 import {
   extendErrorWithSupportLinks,
   getColumnNameByCase,
@@ -192,6 +196,9 @@ export class DBTProject implements Disposable {
    * the start time of a later one and call its manifest newer than it is.
    */
   private readonly manifestRebuildStartTimes: number[] = [];
+  // The rebuild diagnostics already accounted for. A dbt Fusion parse that ran to
+  // its end replaces the array; one that was aborted leaves it.
+  private fusionDiagnosticsSeen?: DBTDiagnosticData[];
   readonly projectRoot: Uri;
   private dbtProjectIntegration: DBTProjectIntegrationAdapter;
   // The mode this project was created in. Read once: the window's mode can be
@@ -379,11 +386,13 @@ export class DBTProject implements Disposable {
           "DBTProject",
           `Received rebuildManifestStatusChange event: inProgress=${status.inProgress}`,
         );
+        const oldestRunning = this.manifestRebuildStartTimes[0];
         this.noteRebuildStatus(status.inProgress);
         if (!status.inProgress) {
           // A failed parse sends no manifest, and still says which parser ran.
           this.stampDbtEnvironmentOnTelemetry();
         }
+        this.followFusionParse(status.inProgress, oldestRunning);
         const event: RebuildManifestStatusChange = {
           project: this,
           inProgress: status.inProgress,
@@ -2897,6 +2906,66 @@ export class DBTProject implements Disposable {
         "Could not follow the project check",
         error,
       );
+    }
+  }
+
+  /**
+   * Sends `dbtFusionParsed` when a dbt Fusion parse ends with a result to
+   * report (`shouldReportFusionParse`). A rebuild that was aborted, or ended
+   * before dbt ran, has no result; after a failed project check none is
+   * read. `startedAt` is when the oldest rebuild then running started. Never
+   * throws.
+   */
+  private followFusionParse(inProgress: boolean, startedAt?: number): void {
+    if (this.dbtIntegrationMode !== "fusion") {
+      return;
+    }
+    try {
+      const { rebuildManifestDiagnostics } =
+        this.getCurrentProjectIntegration().getDiagnostics();
+      if (inProgress) {
+        this.fusionDiagnosticsSeen ??= rebuildManifestDiagnostics;
+        return;
+      }
+      if (
+        startedAt === undefined ||
+        rebuildManifestDiagnostics === this.fusionDiagnosticsSeen
+      ) {
+        return;
+      }
+      this.fusionDiagnosticsSeen = rebuildManifestDiagnostics;
+      if (this.isProjectCheckFailed()) {
+        return;
+      }
+      const { outcome, errorCount, warningCount } = fusionParseResult(
+        rebuildManifestDiagnostics,
+        () => this.manifestWrittenSince(startedAt),
+      );
+      if (shouldReportFusionParse(this.projectRoot.fsPath, outcome)) {
+        this.telemetry.sendTelemetryEvent(
+          "dbtFusionParsed",
+          { outcome },
+          { errorCount, warningCount },
+        );
+      }
+    } catch (error) {
+      this.terminal.debug(
+        "dbtProject:followFusionParse",
+        "Could not report the dbt Fusion parse",
+        error,
+      );
+    }
+  }
+
+  private manifestWrittenSince(time: number): boolean {
+    const manifestPath = this.getManifestPath();
+    try {
+      return (
+        manifestPath !== undefined && statSync(manifestPath).mtimeMs >= time
+      );
+    } catch {
+      // No manifest.
+      return false;
     }
   }
 
