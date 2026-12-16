@@ -6,6 +6,7 @@
 // env var named `PACKAGES_ROOT` doesn't decide the kind.
 export type LineageErrorKind =
   | "integration"
+  | "dbt_broken"
   | "dbt_not_found"
   | "packages"
   | "unclosed_jinja"
@@ -16,6 +17,9 @@ export type LineageErrorKind =
   | "other";
 
 const RULES: [LineageErrorKind, string[]][] = [
+  // dbt-integration's own words, before the import error they introduce: that
+  // one can be anything.
+  ["dbt_broken", ["dbt is installed but could not be imported"]],
   // The bridge, the dbt Cloud CLI or the manifest file, not the user's project.
   [
     "integration",
