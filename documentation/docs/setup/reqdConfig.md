@@ -45,7 +45,7 @@ Click on the action button - "Select Python Interpreter" and choose your preferr
 **Install dbt**
 
 If dbt is not installed in your environment (dbt status icon on bottom status bar will show it), Click on "Install dbt" button in the next step.
-It will ask for dbt version and adapter that's need for your database environment (e.g. Snowflake). Based on these inputs, setup wizard will automatically install dbt in your environment
+It will ask for dbt version and adapter that's need for your database environment (e.g. Snowflake). Based on these inputs, setup wizard will automatically install dbt in your environment. The version list shows only the dbt versions that run on the selected Python: on Python 3.14 that is dbt 1.12. No dbt version supports Python 3.15 yet, so the wizard suggests another interpreter first.
 
 **Install dbt deps**
 

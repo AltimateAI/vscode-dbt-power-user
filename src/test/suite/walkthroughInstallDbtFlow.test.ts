@@ -99,6 +99,7 @@ describe("WalkthroughCommands.installDbt — externally-managed flow", () => {
     const pythonEnvironment = {
       pythonPath: brewPython,
       pythonVersion: "3.12.0",
+      refreshPythonVersion: () => Promise.resolve(),
       getEnvironmentVariables: () => ({}),
     };
     dbtProjectContainer = {
