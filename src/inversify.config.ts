@@ -1757,6 +1757,7 @@ container
       context.container.get(AltimateAuthService),
       context.container.get(AltimateCodeChatService),
       context.container.get(ValidationProvider),
+      context.container.get(PythonEnvironment),
     );
   })
   .inSingletonScope();

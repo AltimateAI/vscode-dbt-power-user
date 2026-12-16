@@ -1,5 +1,11 @@
 import * as path from "path";
-import { openFileAction, summarizeDbtError } from "./lineageStaleGraph";
+import { PythonWithDbt } from "../dbt_client/pythonEnvironment";
+import {
+  foundIn,
+  openFileAction,
+  summarizeDbtError,
+  usePythonAction,
+} from "./lineageStaleGraph";
 import { classifyLineageError } from "./lineageTelemetry";
 
 // The card the lineage panel shows when an error stops it from drawing a graph:
@@ -25,6 +31,7 @@ export type LineageCardActionId =
   | "revealFile"
   | "showProblems"
   | "tryAgain"
+  | "usePython"
   | "selectInterpreter"
   | "installDbt"
   | "runDeps"
@@ -68,6 +75,8 @@ export interface LineageCardInput {
   projectName?: string;
   // The interpreter dbt runs in.
   pythonPath?: string;
+  // Another Python that imports dbt, when that one doesn't.
+  pythonWithDbt?: PythonWithDbt;
   // The profiles.yml dbt reads for this project.
   profilesPath?: string;
   // The re-parse command is registered.
@@ -184,6 +193,7 @@ export function lineageCard(input: LineageCardInput): LineageCard {
   const kind = lineageCardKind(input.message);
   const error = summarizeDbtError(input.message);
   const python = input.pythonPath ?? "the selected Python environment";
+  const other = input.pythonWithDbt;
   const profiles = input.profilesPath ?? "profiles.yml";
   const copy = (
     title: string,
@@ -235,8 +245,12 @@ export function lineageCard(input: LineageCardInput): LineageCard {
     case "dbt-not-found":
       return copy(
         "dbt isn't installed in the selected Python environment",
-        `Power User looks for dbt in ${python}. Pick the environment where dbt is installed, or install dbt into this one.`,
-        [SELECT_INTERPRETER, { id: "installDbt", label: "Install dbt" }],
+        `Power User looks for dbt in ${python}. Pick the environment where dbt is installed, or install dbt into this one.${other ? ` ${foundIn(other)}` : ""}`,
+        [
+          ...(other ? [usePythonAction(other)] : []),
+          SELECT_INTERPRETER,
+          { id: "installDbt", label: "Install dbt" },
+        ],
       );
     case "dbt-broken": {
       const adapter = ADAPTER_MISSING.exec(error.message)?.[1];

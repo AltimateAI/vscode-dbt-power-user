@@ -2500,6 +2500,388 @@ describe("NewLineagePanel — state card", () => {
   });
 });
 
+describe("NewLineagePanel — another Python with dbt", () => {
+  const NO_DBT = "No module named 'dbt'";
+  const FOUND = {
+    path: "/ws/dbt-env/bin/python",
+    environment: "dbt-env",
+    pythonVersion: "3.12",
+    dbtVersion: "1.11.2",
+  };
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+  const savedConfiguration = (
+    workspace.getConfiguration as jest.Mock
+  ).getMockImplementation();
+
+  let panel: NewLineagePanel;
+  let blocking: { message: string; category: string } | undefined;
+  let postMessage: jest.Mock;
+  let sendTelemetryEvent: jest.Mock;
+  let project: any;
+  let python: string;
+  let mode: string;
+  let findPythonWithDbt: jest.Mock<(root: string) => Promise<unknown>>;
+  let usePythonWithDbt: jest.Mock<(...args: string[]) => Promise<void>>;
+  let verified: (event: { inProgress: boolean }) => void;
+  let terminalEnded: (event: unknown) => void;
+
+  const cards = () =>
+    (postMessage.mock.calls as [{ command: string; args: any }][])
+      .map((call) => call[0])
+      .filter((message) => message.command === "render")
+      .map((message) => message.args.lineageCard);
+  const firstButtons = () => cards().map((card) => card?.actions[0].id);
+  const events = (name: string) =>
+    sendTelemetryEvent.mock.calls
+      .filter((call) => call[0] === name)
+      .map((call) => call[1]);
+  const draw = () => (panel as any).renderStartingNode();
+  const press = () =>
+    (panel as any).handleCommand({
+      command: "lineageCardAction",
+      args: { kind: "dbt-not-found", action: "usePython" },
+    });
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    blocking = { message: NO_DBT, category: "project-config" };
+    python = "/ws/.venv/bin/python";
+    mode = "core";
+    (workspace.getConfiguration as jest.Mock).mockImplementation(() => ({
+      get: (key: string, fallback?: unknown) =>
+        key === "dbtIntegration" ? mode : fallback,
+    }));
+    postMessage = jest.fn();
+    sendTelemetryEvent = jest.fn();
+    findPythonWithDbt = jest.fn(async () => ({
+      source: "remembered",
+      found: FOUND,
+    }));
+    usePythonWithDbt = jest.fn(async () => undefined);
+    project = {
+      projectRoot: { fsPath: "/ws" },
+      getBlockingDiagnostic: () => blocking,
+      getProjectName: () => "jaffle_shop",
+      getPythonPath: () => python,
+      getProfilesDirEnv: () => undefined,
+    };
+    (window as any).activeTextEditor = undefined;
+    (window as any).showErrorMessage = jest.fn();
+    (window as any).onDidEndTerminalShellExecution = (listener: any) => {
+      terminalEnded = listener;
+      return { dispose: jest.fn() };
+    };
+    const log = { info: jest.fn(), debug: jest.fn(), error: jest.fn() };
+    panel = new NewLineagePanel(
+      {
+        onManifestChanged: () => ({ dispose: jest.fn() }),
+        onDBTInstallationVerification: (listener: any) => {
+          verified = listener;
+          return { dispose: jest.fn() };
+        },
+        getProjects: () => [project],
+      } as any,
+      {} as any,
+      { sendTelemetryEvent, sendTelemetryError: jest.fn() } as any,
+      log as any,
+      {} as any,
+      { eventEmitter: { event: () => ({ dispose: jest.fn() }) } } as any,
+      {
+        getEventByCurrentProject: () => undefined,
+        getProject: jest.fn(() => project),
+      } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      { isAuthenticated: () => false } as any,
+      { findPythonWithDbt, usePythonWithDbt } as any,
+    );
+    (panel as any)._panel = { visible: true, webview: { postMessage } };
+  });
+
+  afterEach(() => {
+    delete (window as any).onDidEndTerminalShellExecution;
+    (workspace.getConfiguration as jest.Mock).mockImplementation(
+      savedConfiguration!,
+    );
+  });
+
+  it("draws today's card at once, and again with the button when one is found", async () => {
+    draw();
+    expect(firstButtons()).toEqual(["selectInterpreter"]);
+
+    await flush();
+    expect(firstButtons()).toEqual(["selectInterpreter", "usePython"]);
+    expect(cards()[1].actions[0].label).toBe(
+      "Use dbt-env (Python 3.12, dbt 1.11)",
+    );
+    expect(findPythonWithDbt.mock.calls).toEqual([["/ws"]]);
+  });
+
+  it("leaves the card when none is found", async () => {
+    findPythonWithDbt.mockResolvedValue({ source: "none" });
+    draw();
+    await flush();
+    expect(firstButtons()).toEqual(["selectInterpreter"]);
+    expect(events("lineagePythonSearch")).toEqual([
+      { found: "false", source: "none" },
+    ]);
+  });
+
+  it("searches once for a project and interpreter, and keeps what it found", async () => {
+    draw();
+    draw();
+    await flush();
+    draw();
+    expect(findPythonWithDbt).toHaveBeenCalledTimes(1);
+    expect(firstButtons()[cards().length - 1]).toBe("usePython");
+    expect(events("lineagePythonSearch")).toEqual([
+      { found: "true", source: "remembered" },
+    ]);
+
+    python = "/ws/other/bin/python";
+    draw();
+    await flush();
+    expect(findPythonWithDbt).toHaveBeenCalledTimes(2);
+  });
+
+  it("counts a search that fails, and leaves the card", async () => {
+    findPythonWithDbt.mockRejectedValue(new Error("EACCES /home/me"));
+    draw();
+    await flush();
+    expect(firstButtons()).toEqual(["selectInterpreter"]);
+    expect(events("lineagePythonSearch")).toEqual([
+      { found: "false", source: "error" },
+    ]);
+  });
+
+  it.each([
+    [
+      "another error stands",
+      () => {
+        blocking = { message: "No module named 'agate'", category: "x" };
+      },
+    ],
+    [
+      "another interpreter is selected",
+      () => {
+        python = "/ws/other/bin/python";
+      },
+    ],
+    [
+      "another project is active",
+      () =>
+        (
+          (panel as any).queryManifestService.getProject as jest.Mock
+        ).mockReturnValue({ ...project, projectRoot: { fsPath: "/b" } }),
+    ],
+  ])("offers nothing when %s by then", async (_case, change) => {
+    draw();
+    change();
+    await flush();
+    expect(firstButtons()).not.toContain("usePython");
+  });
+
+  it("waits for a parse that runs to end on the same error", async () => {
+    draw();
+    (panel as any).rebuildInProgress = true;
+    const error = blocking;
+    blocking = undefined;
+    await flush();
+    expect(cards()).toHaveLength(1);
+
+    blocking = error;
+    panel.changedRebuildStatus(false);
+    expect(firstButtons()).toEqual(["selectInterpreter", "usePython"]);
+    // Drawn once: the next parse with that error changes nothing.
+    panel.changedRebuildStatus(false);
+    expect(cards()).toHaveLength(2);
+  });
+
+  it.each([
+    [
+      "dbt is detected again, as after an install or a change of interpreter",
+      () => verified({ inProgress: false }),
+      2,
+    ],
+    ["dbt is being detected", () => verified({ inProgress: true }), 1],
+    [
+      "a terminal installed packages",
+      () =>
+        terminalEnded({
+          exitCode: 0,
+          execution: { commandLine: { value: "pip install dbt-duckdb" } },
+        }),
+      2,
+    ],
+    [
+      "a terminal failed to install packages",
+      () =>
+        terminalEnded({
+          exitCode: 1,
+          execution: { commandLine: { value: "pip install dbt-duckdb" } },
+        }),
+      1,
+    ],
+  ])("when %s", async (_case, happen, searches) => {
+    findPythonWithDbt.mockResolvedValueOnce({ source: "none" });
+    draw();
+    await flush();
+    happen();
+    await flush();
+    expect(findPythonWithDbt).toHaveBeenCalledTimes(searches);
+    expect(firstButtons().includes("usePython")).toBe(searches === 2);
+  });
+
+  it("doesn't draw another error's card again when dbt is detected", () => {
+    blocking = { message: "No module named 'agate'", category: "x" };
+    draw();
+    verified({ inProgress: false });
+    expect(cards()).toHaveLength(1);
+  });
+
+  it.each([
+    ["core", 1],
+    ["corecommand", 1],
+    ["cloud", 0],
+    ["fusion", 0],
+  ])("in %s mode searches %i times", (value, searches) => {
+    mode = value;
+    draw();
+    expect(findPythonWithDbt).toHaveBeenCalledTimes(searches);
+  });
+
+  it("doesn't search for another card", () => {
+    blocking = { message: "No module named 'agate'", category: "x" };
+    draw();
+    expect(findPythonWithDbt).not.toHaveBeenCalled();
+  });
+
+  it("selects the Python it names for the card's project, and counts the click", async () => {
+    draw();
+    await flush();
+    // The card stays up after its editor closes.
+    (
+      (panel as any).queryManifestService.getProject as jest.Mock
+    ).mockReturnValue(undefined);
+    await press();
+    expect(usePythonWithDbt.mock.calls).toEqual([["/ws", FOUND.path]]);
+    expect(commands.executeCommand).not.toHaveBeenCalled();
+    expect(events("lineageAction")).toEqual([
+      { kind: "dbt-not-found", action: "usePython", from: "card" },
+    ]);
+  });
+
+  it("still selects it from a card left up after its search was dropped", async () => {
+    draw();
+    await flush();
+    (
+      (panel as any).queryManifestService.getProject as jest.Mock
+    ).mockReturnValue(undefined);
+    verified({ inProgress: false });
+    expect(cards()).toHaveLength(2);
+
+    await press();
+    expect(usePythonWithDbt.mock.calls).toEqual([["/ws", FOUND.path]]);
+  });
+
+  it("shows why it couldn't select it", async () => {
+    usePythonWithDbt.mockRejectedValue(new Error("it is gone"));
+    draw();
+    await flush();
+    await press();
+    expect(window.showErrorMessage).toHaveBeenCalledWith(
+      expect.stringContaining("it is gone"),
+    );
+  });
+
+  describe("over an out-of-date graph", () => {
+    const banners = () =>
+      (postMessage.mock.calls as [{ command: string; args: any }][]).map(
+        ([{ command, args }]) =>
+          command === "render" ? args.lineageBanner : args.banner,
+      );
+    const buttons = () =>
+      banners().map((banner) => banner.actions.map((action: any) => action.id));
+    const pressNotice = () =>
+      (panel as any).handleCommand({
+        command: "lineageBannerAction",
+        args: { action: "usePython" },
+      });
+
+    beforeEach(() => {
+      (panel as any).queryManifestService.getEventByCurrentProject = () => ({
+        event: {
+          nodeMetaMap: {
+            lookupByBaseName: () => ({ unique_id: "model.p.orders" }),
+            nodes: () => [],
+          },
+          functionMetaMap: new Map(),
+          staleManifest: { manifestPath: "/ws/target/manifest.json" },
+        },
+      });
+      (panel as any).dbtLineageService = {
+        createTable: () => ({ table: "model.p.orders" }),
+      };
+      (panel as any).validationProvider = { isAuthenticated: () => false };
+      (window as any).activeTextEditor = {
+        document: {
+          fileName: "/ws/models/orders.sql",
+          uri: { path: "/ws/models/orders.sql" },
+        },
+      };
+    });
+
+    afterEach(() => {
+      (window as any).activeTextEditor = undefined;
+      clearInterval((panel as any).ageTimer);
+    });
+
+    it("adds the button to the notice when one is found, and selects it", async () => {
+      draw();
+      expect(buttons()).toEqual([["showProblems"]]);
+
+      await flush();
+      expect(buttons()).toEqual([
+        ["showProblems"],
+        ["usePython", "showProblems"],
+      ]);
+      expect(findPythonWithDbt.mock.calls).toEqual([["/ws"]]);
+
+      await pressNotice();
+      expect(usePythonWithDbt.mock.calls).toEqual([["/ws", FOUND.path]]);
+      expect(events("lineageAction")).toEqual([
+        { kind: "stale-graph-startup", action: "usePython", from: "banner" },
+      ]);
+    });
+
+    it("searches again, without the button, when dbt is detected", async () => {
+      draw();
+      await flush();
+      verified({ inProgress: false });
+      expect(buttons().pop()).toEqual(["showProblems"]);
+      await flush();
+      expect(buttons().pop()).toEqual(["usePython", "showProblems"]);
+      expect(findPythonWithDbt).toHaveBeenCalledTimes(2);
+    });
+
+    it("doesn't search under another error", async () => {
+      blocking = { message: "No module named 'agate'", category: "x" };
+      draw();
+      await flush();
+      expect(buttons()).toEqual([["showProblems"]]);
+      expect(findPythonWithDbt).not.toHaveBeenCalled();
+    });
+  });
+
+  it("selects nothing when the card offers none", async () => {
+    draw();
+    await press();
+    expect(usePythonWithDbt).not.toHaveBeenCalled();
+    expect(window.showErrorMessage).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("NewLineagePanel — partial-graph notice", () => {
   let panel: NewLineagePanel;
   let blocking: { message: string; category: string } | undefined;

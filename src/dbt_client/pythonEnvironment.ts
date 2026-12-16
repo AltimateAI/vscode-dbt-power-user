@@ -1,10 +1,11 @@
 import { DBTTerminal, EnvironmentVariables } from "@altimateai/dbt-integration";
 import { execFile } from "child_process";
-import { existsSync } from "fs";
+import { existsSync, realpathSync } from "fs";
 import { inject } from "inversify";
-import { dirname, isAbsolute, join, relative } from "path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "path";
 import {
   commands,
+  ConfigurationTarget,
   Disposable,
   Event,
   EventEmitter,
@@ -71,8 +72,9 @@ export enum PythonInterpreterPromptAnswer {
   SELECT_ANOTHER = "Select another",
 }
 
-/** Where a fallback interpreter was found, in the order the places are tried. */
+/** Where a Python that imports dbt was found, in the order the places are tried. */
 type FallbackSource =
+  | "remembered"
   | "defaultInterpreterPath"
   | "projectVenv"
   | "workspaceVenv"
@@ -87,11 +89,29 @@ interface InterpreterFallback {
   dbtVersion: string;
 }
 
+/** A Python that imports dbt, to use in place of a selected one that doesn't. */
+export interface PythonWithDbt {
+  path: string;
+  /** The folder of the virtual or conda environment it is in. */
+  environment?: string;
+  /** "3.12" */
+  pythonVersion?: string;
+  dbtVersion: string;
+}
+
+/** What `findPythonWithDbt` found. */
+export interface PythonWithDbtSearch {
+  found?: PythonWithDbt;
+  /** Where; "selected" when the selected interpreter imports dbt by now. */
+  source: FallbackSource | "selected" | "none";
+}
+
 const VENV_DIRECTORIES = [".venv", "venv", "env"];
 const FALLBACK_PROBE_TIMEOUT_MS = 10_000;
-// Fails unless dbt imports; prints the interpreter's own path and dbt's version.
+// Fails unless dbt imports; prints Python's version, the interpreter's own path
+// and dbt's version.
 const FALLBACK_PROBE =
-  "import sys, dbt.version; print(sys.executable); print(dbt.version.__version__)";
+  "import sys, dbt.version; print('%d.%d' % sys.version_info[:2]); print(sys.executable); print(dbt.version.__version__)";
 
 /** A path rather than a command the PATH resolves (`python3`). */
 export function isInterpreterPath(value: string): boolean {
@@ -138,6 +158,38 @@ export function isInFolder(path: string, folder: string): boolean {
   );
 }
 
+function realPath(path: string): string {
+  try {
+    return comparablePath(realpathSync.native(path));
+  } catch {
+    return comparablePath(resolve(path));
+  }
+}
+
+/**
+ * Whether two paths name one interpreter: the same file in the same folder,
+ * links resolved (`python` and `python3` of one environment). The file alone
+ * doesn't tell: a virtual environment links to the Python that made it.
+ */
+function isSameInterpreter(a: string, b: string): boolean {
+  return (
+    realPath(dirname(a)) === realPath(dirname(b)) && realPath(a) === realPath(b)
+  );
+}
+
+/** The folder name of the virtual or conda environment `interpreter` is in. */
+function environmentName(interpreter: string): string | undefined {
+  const directory = dirname(interpreter);
+  const root = /^(?:bin|scripts)$/i.test(basename(directory))
+    ? dirname(directory)
+    : directory;
+  return ["pyvenv.cfg", "conda-meta"].some((marker) =>
+    existsSync(join(root, marker)),
+  )
+    ? basename(root)
+    : undefined;
+}
+
 type EnvFrom = "process" | "integrated" | "dotenv";
 interface EnvVarsResult {
   vars: EnvironmentVariables;
@@ -178,6 +230,8 @@ export class PythonEnvironment {
   private fallbackOutcomeReported = false;
   private fallbackNoticesShown = new Set<string>();
   private ignoredOverridesReported = new Set<string>();
+  /** The interpreter dbt Core last worked with, in any window. */
+  rememberedInterpreter?: () => string | undefined;
   // Fires once a change of interpreter has been resolved, fallback included.
   private readonly interpreterChanges = new EventEmitter<Uri | undefined>();
   // Changes are resolved in order, and only the latest is announced.
@@ -611,37 +665,160 @@ export class PythonEnvironment {
       : undefined;
   }
 
-  /** Probes every candidate at once; the first in order that imports dbt wins. */
   private async findFallback(
     missing: string,
   ): Promise<InterpreterFallback | undefined> {
-    const candidates = await this.fallbackCandidates(missing);
-    const env = this.getEnvironmentVariables();
+    const first = await this.firstWithDbt(
+      await this.fallbackCandidates(missing),
+      this.getEnvironmentVariables(),
+    );
+    return first && { missing, ...first };
+  }
+
+  /** Probes every candidate at once; the first in order that imports dbt, and
+   * isn't `selected`, wins. */
+  private async firstWithDbt(
+    candidates: { command: string; source: FallbackSource }[],
+    env: EnvironmentVariables,
+    selected?: string,
+  ) {
     const probes = await Promise.all(
       candidates.map(({ command }) => this.probeInterpreter(command, env)),
     );
-    const index = probes.findIndex((probe) => probe !== undefined);
-    if (index === -1) {
-      return undefined;
-    }
-    return { missing, source: candidates[index].source, ...probes[index]! };
+    const index = probes.findIndex(
+      (probe) =>
+        probe !== undefined &&
+        (selected === undefined || !isSameInterpreter(probe.path, selected)),
+    );
+    return index === -1
+      ? undefined
+      : { source: candidates[index].source, ...probes[index]! };
   }
 
   /**
-   * In order: the Python extension's default interpreter, a virtual
-   * environment in a dbt project, then at a workspace root, an environment
+   * Looks for another Python that imports dbt, for the dbt project at
+   * `projectRoot` whose selected interpreter doesn't: the one dbt Core last
+   * worked with, then the places a fallback is looked for.
+   */
+  async findPythonWithDbt(projectRoot: string): Promise<PythonWithDbtSearch> {
+    const folder = workspace.getWorkspaceFolder(Uri.file(projectRoot));
+    if (!this._pythonExtensionAvailable && !this.overrideInUse(folder)) {
+      // Nothing selects an interpreter, so there is no selection to switch.
+      return { source: "none" };
+    }
+    const selected = this.getPythonPath(projectRoot);
+    const env = this.getEnvironmentVariables(folder);
+    const candidates = await this.fallbackCandidates(
+      selected,
+      this.rememberedInterpreter?.(),
+      folder,
+    );
+    const [own, first] = await Promise.all([
+      this.mayRun(selected) ? this.probeInterpreter(selected, env) : undefined,
+      this.firstWithDbt(candidates, env, selected),
+    ]);
+    if (own) {
+      // dbt was installed, or the selection changed, since the error.
+      return { source: "selected" };
+    }
+    if (!first) {
+      return { source: "none" };
+    }
+    const { source, ...python } = first;
+    return {
+      source,
+      found: { ...python, environment: environmentName(python.path) },
+    };
+  }
+
+  /**
+   * Selects `path` for the dbt project at `projectRoot`, where its interpreter
+   * is selected now: `dbt.dbtPythonPathOverride`, or the Python extension.
+   * Throws, and selects nothing, when `path` can't import dbt any more.
+   */
+  async usePythonWithDbt(projectRoot: string, path: string): Promise<void> {
+    const folder = workspace.getWorkspaceFolder(Uri.file(projectRoot));
+    const env = this.getEnvironmentVariables(folder);
+    if (!(await this.probeInterpreter(path, env))) {
+      throw new Error(`${path} is gone, or dbt no longer loads in it`);
+    }
+    if (this.overrideInUse(folder)) {
+      const config = workspace.getConfiguration("dbt", folder?.uri);
+      const set = config.inspect<string>("dbtPythonPathOverride");
+      const inFolder = set?.workspaceFolderValue !== undefined;
+      await config.update(
+        "dbtPythonPathOverride",
+        path,
+        inFolder
+          ? ConfigurationTarget.WorkspaceFolder
+          : set?.workspaceValue !== undefined
+            ? ConfigurationTarget.Workspace
+            : ConfigurationTarget.Global,
+      );
+      if (this._pythonExtensionAvailable) {
+        // Only without the Python extension does the setting announce a change.
+        this.interpreterChanged(inFolder ? folder?.uri : undefined);
+      }
+      return;
+    }
+    const environments =
+      extensions.getExtension("ms-python.python")?.exports?.environments;
+    if (!environments) {
+      throw new Error("The Python extension is not available");
+    }
+    await environments.updateActiveEnvironmentPath(path, folder);
+  }
+
+  /** Whether `interpreter` imports dbt; one that may not be run doesn't. */
+  async importsDbt(interpreter: string): Promise<boolean> {
+    return (
+      this.mayRun(interpreter) &&
+      (await this.probeInterpreter(
+        interpreter,
+        this.getEnvironmentVariables(),
+      )) !== undefined
+    );
+  }
+
+  /** Whether `dbt.dbtPythonPathOverride` gives the interpreter for `folder`. */
+  private overrideInUse(folder: WorkspaceFolder | undefined): boolean {
+    const override = this.getResolvedConfigValue(
+      "dbtPythonPathOverride",
+      folder,
+    );
+    return Boolean(override) && this.isUsableInterpreterOverride(override);
+  }
+
+  /** An interpreter inside the workspace is run only when the workspace is trusted. */
+  private mayRun(command: string): boolean {
+    return (
+      workspace.isTrusted ||
+      !(workspace.workspaceFolders ?? []).some((folder) =>
+        isInside(command, folder.uri.fsPath),
+      )
+    );
+  }
+
+  /**
+   * In order: `remembered`, the Python extension's default interpreter, a
+   * virtual environment in a dbt project, then at a workspace root, an environment
    * the Python extension knows inside the workspace, and `python3`, then
    * `python`, on the PATH. An interpreter inside the workspace, wherever it
    * was named, is run only when the workspace is trusted.
    */
   private async fallbackCandidates(
     missing: string,
+    remembered?: string,
+    folder?: WorkspaceFolder,
   ): Promise<{ command: string; source: FallbackSource }[]> {
     const folders = (workspace.workspaceFolders ?? []).map(
       (folder) => folder.uri.fsPath,
     );
-    const defaultInterpreter = this.defaultInterpreterPath();
+    const defaultInterpreter = this.defaultInterpreterPath(folder);
     const candidates: { command: string; source: FallbackSource }[] = [
+      ...(remembered
+        ? [{ command: remembered, source: "remembered" as const }]
+        : []),
       ...(defaultInterpreter
         ? [
             {
@@ -658,18 +835,19 @@ export class PythonEnvironment {
       ({ command }, index) =>
         command !== missing &&
         candidates.findIndex((other) => other.command === command) === index &&
-        (workspace.isTrusted ||
-          !folders.some((folder) => isInside(command, folder))),
+        this.mayRun(command),
     );
   }
 
-  /** `python.defaultInterpreterPath`, when it names an interpreter file that exists. */
-  private defaultInterpreterPath(): string | undefined {
+  /** `python.defaultInterpreterPath`, as `folder` sees it when one is given,
+   * when it names an interpreter file that exists. */
+  private defaultInterpreterPath(folder?: WorkspaceFolder): string | undefined {
     const value = this.substituteSettingsVariables(
       workspace
-        .getConfiguration("python")
+        .getConfiguration("python", folder?.uri)
         .get<string>("defaultInterpreterPath", ""),
-      this.getEnvironmentVariables(),
+      this.getEnvironmentVariables(folder),
+      folder,
     );
     return value && isInterpreterPath(value) && existsSync(value)
       ? value
@@ -709,25 +887,25 @@ export class PythonEnvironment {
     ];
   }
 
-  /** The interpreter's own path and dbt version, if it can import dbt. */
+  /** The interpreter's own path, its version and dbt's, if it can import dbt. */
   private probeInterpreter(
     command: string,
     env: EnvironmentVariables,
-  ): Promise<{ path: string; dbtVersion: string } | undefined> {
+  ): Promise<Omit<PythonWithDbt, "environment"> | undefined> {
     return new Promise((resolve) => {
       execFile(
         command,
         ["-c", FALLBACK_PROBE],
         { env, timeout: FALLBACK_PROBE_TIMEOUT_MS, windowsHide: true },
         (error, stdout) => {
-          const [path, dbtVersion] = String(stdout)
+          const [dbtVersion, path, pythonVersion] = String(stdout)
             .trim()
             .split(/\r?\n/)
-            .slice(-2)
-            .map((line) => line.trim());
+            .map((line) => line.trim())
+            .reverse();
           resolve(
             !error && path && isAbsolute(path) && existsSync(path) && dbtVersion
-              ? { path, dbtVersion }
+              ? { path, pythonVersion, dbtVersion }
               : undefined,
           );
         },

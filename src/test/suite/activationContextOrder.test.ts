@@ -179,7 +179,7 @@ describe("activate records dbt Core working from a dbt Core mode window", () => 
         return Promise.resolve(mode);
       }),
       notifySwitchHeld: jest.fn(() => Promise.resolve()),
-      dbtCoreWorked: jest.fn(() => Promise.resolve()),
+      dbtCoreWorked: jest.fn((_pythonPath?: string) => Promise.resolve()),
       stopTrial: jest.fn(() => Promise.resolve()),
       dispose: jest.fn(),
     };
@@ -276,6 +276,26 @@ describe("activate records dbt Core working from a dbt Core mode window", () => 
       expect(integrationModeService.dbtCoreWorked).toHaveBeenCalledTimes(1);
     },
   );
+
+  it("gives the interpreter of the project that worked, and none when it can't be read", async () => {
+    const { listeners, integrationModeService } = await activateIn("core");
+    const rebuilt = (getPythonPath: () => string) =>
+      listeners[0]({
+        project: { getDBTVersion: () => [1, 9, 0], getPythonPath },
+        inProgress: false,
+      } as Rebuild);
+
+    rebuilt(() => {
+      throw new Error("no interpreter yet");
+    });
+    expect(integrationModeService.dbtCoreWorked).toHaveBeenLastCalledWith(
+      undefined,
+    );
+    rebuilt(() => "/ws/b/.venv/bin/python");
+    expect(integrationModeService.dbtCoreWorked).toHaveBeenLastCalledWith(
+      "/ws/b/.venv/bin/python",
+    );
+  });
 
   it.each(["fusion", "cloud"])(
     "doesn't listen in a %s window",

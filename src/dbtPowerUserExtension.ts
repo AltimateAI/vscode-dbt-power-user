@@ -85,6 +85,17 @@ function dbtMajorVersion(project: {
   }
 }
 
+/** The interpreter selected for a project; reading it can throw. */
+function selectedInterpreter(project: {
+  getPythonPath(): string | undefined;
+}): string | undefined {
+  try {
+    return project.getPythonPath();
+  } catch {
+    return undefined;
+  }
+}
+
 export class DBTPowerUserExtension implements Disposable {
   static DBT_SQL_SELECTOR = [
     { language: "jinja-sql", scheme: "file" },
@@ -292,7 +303,7 @@ export class DBTPowerUserExtension implements Disposable {
             ({ project, inProgress }) => {
               if (!inProgress && dbtMajorVersion(project) === 1) {
                 void this.integrationModeService
-                  .dbtCoreWorked()
+                  .dbtCoreWorked(selectedInterpreter(project))
                   .catch((error) =>
                     this.telemetry.sendTelemetryError(
                       "dbtIntegrationDbtCoreWorkedError",
