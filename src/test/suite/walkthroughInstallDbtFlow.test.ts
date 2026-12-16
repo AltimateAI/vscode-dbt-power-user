@@ -99,6 +99,7 @@ describe("WalkthroughCommands.installDbt — externally-managed flow", () => {
     const pythonEnvironment = {
       pythonPath: brewPython,
       pythonVersion: "3.12.0",
+      refreshPythonVersion: () => Promise.resolve(),
       getEnvironmentVariables: () => ({}),
     };
     dbtProjectContainer = {
@@ -155,6 +156,8 @@ describe("WalkthroughCommands.installDbt — externally-managed flow", () => {
       value: venvPython,
     });
     expect(window.showInformationMessage).toHaveBeenCalled();
+    // The projects move to the new interpreter.
+    expect(dbtProjectContainer.initialize).toHaveBeenCalledWith("dbtInstall");
   });
 
   it("does not force --break-system-packages when creating a venv", async () => {

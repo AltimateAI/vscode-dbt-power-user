@@ -15,10 +15,14 @@ import {
 } from "vscode";
 import { DBTProjectContainer } from "../dbt_client/dbtProjectContainer";
 import { getDbtIntegrationMode } from "../dbt_client/integrationMode";
-import { PythonEnvironment } from "../dbt_client/pythonEnvironment";
+import {
+  PythonEnvironment,
+  PythonInterpreterPromptAnswer,
+} from "../dbt_client/pythonEnvironment";
 import { ProjectQuickPickItem } from "../quickpick/projectQuickPick";
 import { TelemetryService } from "../telemetry";
 import { getFirstWorkspacePath } from "../utils";
+import { dbtCoreVersionsFor } from "./dbtCoreVersions";
 import {
   PIP_PROBE,
   PipInstallTarget,
@@ -34,6 +38,7 @@ enum DbtInstallationPromptAnswer {
   INSTALL = "Install dbt core",
   INSTALL_CLOUD = "Install dbt cloud",
   INSTALL_FUSION = "Install dbt fusion",
+  INSTALL_ANYWAY = "Install anyway",
 }
 
 export class WalkthroughCommands {
@@ -211,7 +216,7 @@ export class WalkthroughCommands {
 
           // Initialize after installation
           await this.dbtProjectContainer.detectDBT();
-          this.dbtProjectContainer.initialize();
+          this.dbtProjectContainer.initialize("dbtInstall");
         } catch (err) {
           error = err;
           this.telemetry.sendTelemetryError("installDbtFusionError", err, {
@@ -229,6 +234,38 @@ export class WalkthroughCommands {
         commands.executeCommand("dbtPowerUser.installDbt");
       }
     }
+  }
+
+  /**
+   * Says that dbt Core doesn't support this Python yet and offers another
+   * interpreter. Resolves to whether to install all the same: support can
+   * arrive before an update of this extension does.
+   */
+  private async confirmUnsupportedPython(
+    python: string,
+    supportedPythons: string,
+  ): Promise<boolean> {
+    this.telemetry.sendTelemetryEvent("installDbtCoreUnsupportedPython", {
+      pythonVersion: python,
+    });
+    // The setting wins over the Python extension's picker.
+    const select = this.pythonEnvironment.pythonPathFromOverride
+      ? PythonInterpreterPromptAnswer.OPEN_SETTING
+      : PythonInterpreterPromptAnswer.SELECT;
+    const answer = await window.showWarningMessage<string>(
+      `dbt Core doesn't support Python ${python} yet. Select an interpreter with Python ${supportedPythons}, then install dbt.`,
+      select,
+      DbtInstallationPromptAnswer.INSTALL_ANYWAY,
+    );
+    if (answer === PythonInterpreterPromptAnswer.SELECT) {
+      commands.executeCommand("python.setInterpreter");
+    } else if (answer === PythonInterpreterPromptAnswer.OPEN_SETTING) {
+      commands.executeCommand(
+        "workbench.action.openSettings",
+        "dbt.dbtPythonPathOverride",
+      );
+    }
+    return answer === DbtInstallationPromptAnswer.INSTALL_ANYWAY;
   }
 
   private async installDbtCloud(): Promise<void> {
@@ -271,7 +308,7 @@ export class WalkthroughCommands {
             throw new Error(stderr);
           }
           await this.dbtProjectContainer.detectDBT();
-          this.dbtProjectContainer.initialize();
+          this.dbtProjectContainer.initialize("dbtInstall");
         } catch (err) {
           error = err;
           this.telemetry.sendTelemetryError(
@@ -294,12 +331,28 @@ export class WalkthroughCommands {
   }
 
   private async installDbtCore(): Promise<void> {
+    // The interpreter may have changed since the version was last read.
+    await this.pythonEnvironment.refreshPythonVersion();
+    const { versions, python, supportedPythons } = dbtCoreVersionsFor(
+      this.pythonEnvironment.pythonVersion,
+    );
+    if (
+      python &&
+      supportedPythons &&
+      !(await this.confirmUnsupportedPython(python, supportedPythons))
+    ) {
+      return;
+    }
     const dbtVersion: QuickPickItem | undefined = await window.showQuickPick(
-      ["1.8", "1.9", "1.10", "1.11"].map((value) => ({
+      versions.map((value) => ({
         label: value,
       })),
       {
         title: "Select your dbt version",
+        placeHolder:
+          python && !supportedPythons
+            ? `Versions that run on Python ${python}, the selected interpreter`
+            : undefined,
         canPickMany: false,
       },
     );
@@ -386,7 +439,7 @@ export class WalkthroughCommands {
           }
           await this.runPipInstall(pythonPath, installArgs);
           await this.dbtProjectContainer.detectDBT();
-          this.dbtProjectContainer.initialize();
+          this.dbtProjectContainer.initialize("dbtInstall");
         } catch (err) {
           error = err;
           this.telemetry.sendTelemetryError(
@@ -608,7 +661,7 @@ export class WalkthroughCommands {
           await config.update("dbtPythonPathOverride", venvPython);
           overrideUpdated = true;
           await this.dbtProjectContainer.detectDBT();
-          this.dbtProjectContainer.initialize();
+          this.dbtProjectContainer.initialize("dbtInstall");
         } catch (err) {
           // Don't leave the workspace pointing at a half-set interpreter if a
           // later step failed; restore the previous override.
@@ -659,7 +712,7 @@ export class WalkthroughCommands {
             "--break-system-packages",
           ]);
           await this.dbtProjectContainer.detectDBT();
-          this.dbtProjectContainer.initialize();
+          this.dbtProjectContainer.initialize("dbtInstall");
         } catch (err) {
           error = err;
           this.telemetry.sendTelemetryError(

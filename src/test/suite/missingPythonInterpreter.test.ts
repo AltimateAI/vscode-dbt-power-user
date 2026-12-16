@@ -66,6 +66,20 @@ describe("PythonEnvironment.showInterpreterNotFound", () => {
     );
   });
 
+  it("says so once per interpreter, before the user answers", async () => {
+    (window.showErrorMessage as jest.Mock).mockReturnValueOnce(
+      new Promise(() => undefined),
+    );
+    const env = makeEnvironment();
+    env.interpreterNotFoundShown = jest.fn();
+
+    void env.showInterpreterNotFound(MISSING);
+    await env.showInterpreterNotFound(MISSING);
+
+    expect(env.interpreterNotFoundShown).toHaveBeenCalledTimes(1);
+    expect(env.interpreterNotFoundShown).toHaveBeenCalledWith(MISSING);
+  });
+
   it("offers to detect the interpreter from the terminal", async () => {
     (window.showErrorMessage as jest.Mock).mockReturnValueOnce(
       Promise.resolve("Detect from terminal"),
