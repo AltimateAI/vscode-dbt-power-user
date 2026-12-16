@@ -9,7 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { fetchRetry, log, parseArgs, readJson } from "./lib.mjs";
+import { fetchRetry, findAppBundle, log, parseArgs, readJson } from "./lib.mjs";
 
 const args = parseArgs(process.argv.slice(2));
 const out = path.resolve(args.out);
@@ -88,15 +88,15 @@ function unpack(file) {
       mount,
       file,
     ]);
+    // Copied to Cursor.app whatever the dmg calls the bundle, so the paths below stay the same.
+    const root = path.join(out, "Cursor.app");
     try {
-      execFileSync("ditto", [
-        path.join(mount, "Cursor.app"),
-        path.join(out, "Cursor.app"),
-      ]);
+      const bundle = findAppBundle(mount);
+      log(`Unpacking ${path.basename(bundle)} from the dmg`);
+      execFileSync("ditto", [bundle, root]);
     } finally {
       execFileSync("hdiutil", ["detach", mount, "-force"]);
     }
-    const root = path.join(out, "Cursor.app");
     return {
       root,
       exe: path.join(root, "Contents/MacOS/Cursor"),
