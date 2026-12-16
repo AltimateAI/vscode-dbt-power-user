@@ -157,7 +157,7 @@ export class VSCodeCommands implements Disposable {
         "dbtPowerUser.checkIfDbtIsInstalled",
         async () => {
           await this.dbtProjectContainer.detectDBT();
-          this.dbtProjectContainer.initialize();
+          this.dbtProjectContainer.initialize("dbtInstallationCheck");
         },
       ),
       commands.registerCommand("dbtPowerUser.installDbt", () =>
@@ -761,7 +761,7 @@ export class VSCodeCommands implements Disposable {
             );
             // Re-detect dbt with the new path
             await this.dbtProjectContainer.detectDBT();
-            await this.dbtProjectContainer.initialize();
+            await this.dbtProjectContainer.initialize("detectedInterpreter");
           }
         },
       ),

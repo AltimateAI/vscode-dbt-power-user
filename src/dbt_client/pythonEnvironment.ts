@@ -134,7 +134,7 @@ function isInside(path: string, directory: string): boolean {
 
 /** `value` with either separator as `/`, no trailing separator, and case
  * folded on Windows and macOS, whose default filesystems ignore it. */
-function comparablePath(value: string): string {
+export function comparablePath(value: string): string {
   const normalized = value.replace(/[\\/]+/g, "/");
   const trimmed =
     normalized.length > 1 && normalized.endsWith("/")
@@ -211,6 +211,8 @@ export class PythonEnvironment {
   public allPythonPaths: { path: string; pathType: string }[] = [];
   public isPython3: boolean = true;
   private _pythonVersion?: string;
+  // The interpreter `_pythonVersion` was read for.
+  private pythonVersionInterpreter?: string;
   private _pythonExtensionAvailable = false;
   // Interpreters already reported missing this session: every dbt project in the
   // workspace fails on the same one, and the user should see one prompt.
@@ -221,6 +223,8 @@ export class PythonEnvironment {
    * failed to start on the same interpreter, whichever reports it first.
    */
   heldNotes?: () => HeldNote | undefined;
+  /** Told when the missing-interpreter error is shown, once per interpreter. */
+  interpreterNotFoundShown?: (interpreterPath: string) => void;
   // Used while the selected interpreter doesn't exist, for this window only.
   private fallback?: InterpreterFallback;
   private fallbackOutcomeReported = false;
@@ -361,6 +365,7 @@ export class PythonEnvironment {
       return;
     }
     this.reportedMissingInterpreters.add(interpreterPath);
+    this.interpreterNotFoundShown?.(interpreterPath);
     const held = this.heldNotes?.();
     // An override wins over the Python extension's selection, so only editing
     // the setting helps. A folder of a multi-root workspace can set its own.
@@ -461,6 +466,13 @@ export class PythonEnvironment {
     return this._pythonVersion;
   }
 
+  /** The cached Python version when it was read for `interpreter`, else undefined. */
+  public pythonVersionOf(interpreter: string): string | undefined {
+    return interpreter === this.pythonVersionInterpreter
+      ? this._pythonVersion
+      : undefined;
+  }
+
   /**
    * Whether the Python extension is installed and active. Without it there
    * is no interpreter unless `dbt.dbtPythonPathOverride` names one; dbt
@@ -482,6 +494,7 @@ export class PythonEnvironment {
       const envDetails =
         await api.environment.getEnvironmentDetails(pythonPath);
       this._pythonVersion = envDetails?.version?.join(".");
+      this.pythonVersionInterpreter = pythonPath;
       this.isPython3 = envDetails?.version?.[0] === "3";
     } catch (e) {
       this.dbtTerminal.debug(
@@ -1182,6 +1195,7 @@ export class PythonEnvironment {
     const envDetails = await api.environment.getEnvironmentDetails(pythonPath);
     this.isPython3 = envDetails?.version?.[0] === "3";
     this._pythonVersion = envDetails?.version?.join(".");
+    this.pythonVersionInterpreter = pythonPath;
 
     return (this.executionDetails = {
       // A folder's own selection in a multi-root workspace; for the

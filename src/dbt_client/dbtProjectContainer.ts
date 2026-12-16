@@ -24,7 +24,7 @@ import { AltimateRequest } from "../altimate";
 import { DBTClient } from "../dbt_client";
 import { AltimateDatapilot } from "../dbt_client/datapilot";
 import { extractDbtSubcommand } from "../utils";
-import { DBTProject, PreviewMode } from "./dbtProject";
+import { DBTProject, PreviewMode, RecheckTrigger } from "./dbtProject";
 import { DBTWorkspaceFolder } from "./dbtWorkspaceFolder";
 import {
   ManifestCacheChangedEvent,
@@ -283,8 +283,10 @@ export class DBTProjectContainer implements Disposable {
     await this.initializeDBTProjects();
   }
 
-  async initialize() {
-    this.getProjects().forEach((project) => project.initialize());
+  /** Initializes every project on a new dbt process, after a change to dbt or
+   * its interpreter that a running process doesn't see. */
+  async initialize(trigger: RecheckTrigger) {
+    this.getProjects().forEach((project) => project.restart(trigger));
   }
 
   executeSQL(

@@ -122,6 +122,9 @@ export function lineageCardKind(message: string): LineageCardKind {
   if (errorKind === "missing_reference") {
     return "project-error";
   }
+  if (errorKind === "dbt_broken") {
+    return "dbt-broken";
+  }
   if (IMPORT_FAILURE.test(text)) {
     return DBT_MODULE_MISSING.test(text) ? "dbt-not-found" : "dbt-broken";
   }
@@ -255,7 +258,7 @@ export function lineageCard(input: LineageCardInput): LineageCard {
         "dbt is installed but won't load",
         adapter
           ? `dbt in ${python} has no ${adapter} adapter. Install dbt-${adapter} there, or pick the environment that has it.`
-          : `Importing dbt in ${python} failed. This usually means an adapter or a dependency is missing or the wrong version.`,
+          : `Importing dbt in ${python} failed. This usually means an adapter or a dependency is missing or the wrong version, or this dbt doesn't support this Python version.`,
         [SELECT_INTERPRETER, SHOW_OUTPUT],
       );
     }

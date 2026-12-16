@@ -47,6 +47,7 @@ describe("DBTProjectContainer Tests", () => {
       projectRoot: Uri.file("/path/to/project"),
       findPackageName: jest.fn(() => "test_package"),
       initialize: jest.fn(),
+      restart: jest.fn(),
       executeSQLOnQueryPanel: jest.fn(),
       runModel: jest.fn(),
       buildModel: jest.fn(),
@@ -178,9 +179,9 @@ describe("DBTProjectContainer Tests", () => {
       expect(mockDbtClient.detectDBT).toHaveBeenCalled();
     });
 
-    it("should initialize all projects", async () => {
-      await container.initialize();
-      expect(mockDbtProject.initialize).toHaveBeenCalled();
+    it("should initialize all projects on a new dbt process", async () => {
+      await container.initialize("dbtInstall");
+      expect(mockDbtProject.restart).toHaveBeenCalledWith("dbtInstall");
     });
   });
 
