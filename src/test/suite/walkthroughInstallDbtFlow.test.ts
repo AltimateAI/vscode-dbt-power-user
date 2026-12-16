@@ -155,6 +155,8 @@ describe("WalkthroughCommands.installDbt — externally-managed flow", () => {
       value: venvPython,
     });
     expect(window.showInformationMessage).toHaveBeenCalled();
+    // The projects move to the new interpreter.
+    expect(dbtProjectContainer.initialize).toHaveBeenCalledWith("dbtInstall");
   });
 
   it("does not force --break-system-packages when creating a venv", async () => {

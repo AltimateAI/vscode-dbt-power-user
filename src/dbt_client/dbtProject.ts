@@ -19,6 +19,7 @@ import {
   DBTProjectIntegrationAdapterEvents,
   DBTTerminal,
   DeferConfig,
+  EnvironmentVariables,
   extractOutputColumns,
   getExternalProjectNamesFromDbtLoomConfig,
   HealthcheckArgs,
@@ -43,6 +44,7 @@ import {
 } from "@altimateai/dbt-integration";
 import { inject } from "inversify";
 import * as path from "path";
+import { isDeepStrictEqual } from "util";
 import {
   commands,
   Diagnostic,
@@ -98,8 +100,18 @@ import { VSCodeDBTTerminal } from "./vscodeTerminal";
 /** Telemetry attribute: a dbt-loom config is present, in dbt Fusion mode. */
 const DBT_LOOM_CONFIGURED = "dbtLoomConfigured";
 
-/** What asked for a project check after a change outside the project. */
-type RecheckTrigger = "envChange" | "terminalInstall";
+/**
+ * What asked for a project check after a change outside the project: the
+ * environment variables, a package install in a terminal, the extension's own
+ * dbt install, the dbt installation check, or an interpreter detected from the
+ * terminal.
+ */
+export type RecheckTrigger =
+  | "envChange"
+  | "terminalInstall"
+  | "dbtInstall"
+  | "dbtInstallationCheck"
+  | "detectedInterpreter";
 
 /**
  * How long a check after a change outside the project waits for more
@@ -203,6 +215,12 @@ export class DBTProject implements Disposable {
     requests: number;
     timer: ReturnType<typeof setTimeout>;
   };
+  // The environment variables dbt's process last restarted with.
+  private checkedEnvironment?: EnvironmentVariables;
+  // What asked for the check that is running, while `recheck` runs one.
+  private runningRecheck?: RecheckTrigger;
+  // The failures `projectCheckFailed` was sent for: each is sent once.
+  private readonly reportedCheckFailures = new Set<string>();
 
   private _onProjectConfigChanged =
     new EventEmitter<ProjectConfigChangedEvent>();
@@ -544,7 +562,10 @@ export class DBTProject implements Disposable {
    * no watcher sees. Only while the project shows an error; a change for
    * another workspace folder is skipped. One change can arrive as a burst of
    * notifications, so requests within RECHECK_WINDOW_MS of the first one give
-   * a single check at the end of that window. Never throws.
+   * a single check at the end of that window. A change of the environment
+   * variables that leaves them as the last restart had them is skipped: the
+   * notification also comes for a file written again with the same values.
+   * Never throws.
    */
   private recheckAfter(trigger: RecheckTrigger, folder?: Uri): void {
     try {
@@ -556,6 +577,9 @@ export class DBTProject implements Disposable {
         workspace.getWorkspaceFolder(this.projectRoot)?.uri.fsPath !==
           folder.fsPath
       ) {
+        return;
+      }
+      if (trigger === "envChange" && !this.environmentChanged()) {
         return;
       }
       if (this.pendingRecheck) {
@@ -589,12 +613,13 @@ export class DBTProject implements Disposable {
         { trigger: pending.trigger },
         { requests: pending.requests },
       );
-      this.reparseProject().catch((error) =>
-        this.terminal.debug(
-          "dbtProject:recheckAfter",
-          "The check after a change outside the project failed",
-          error,
-        ),
+      this.recheck(pending.trigger, () => this.reparseProject()).catch(
+        (error) =>
+          this.terminal.debug(
+            "dbtProject:recheckAfter",
+            "The check after a change outside the project failed",
+            error,
+          ),
       );
     } catch (error) {
       this.terminal.debug(
@@ -607,6 +632,67 @@ export class DBTProject implements Disposable {
 
   private needsRecheck(): boolean {
     return this.isProjectCheckFailed() || !!this.getBlockingDiagnostic();
+  }
+
+  /**
+   * Whether the environment variables differ from those dbt's process last
+   * restarted with; true before the first one, and when they can't be read.
+   */
+  private environmentChanged(): boolean {
+    return (
+      this.checkedEnvironment === undefined ||
+      !isDeepStrictEqual(this.checkedEnvironment, this.currentEnvironment())
+    );
+  }
+
+  private currentEnvironment(): EnvironmentVariables | undefined {
+    try {
+      return this.PythonEnvironment.getEnvironmentVariables(
+        workspace.getWorkspaceFolder(this.projectRoot),
+      );
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Runs a project check that starts a new dbt process, for `trigger`. */
+  private async recheck(
+    trigger: RecheckTrigger,
+    check: () => Promise<void>,
+  ): Promise<void> {
+    this.checkedEnvironment = this.currentEnvironment();
+    this.runningRecheck = trigger;
+    try {
+      await check();
+    } finally {
+      this.runningRecheck = undefined;
+    }
+    this.reportFailedRecheck(trigger);
+  }
+
+  /**
+   * Reports a project that still shows an error after the check `trigger` asked
+   * for, once per trigger and kind of error: a check that keeps failing the same
+   * way doesn't keep sending. Never throws.
+   */
+  private reportFailedRecheck(trigger: RecheckTrigger): void {
+    try {
+      if (!this.needsRecheck()) {
+        return;
+      }
+      const properties = { trigger, ...this.describeCheckError() };
+      const failure = JSON.stringify(properties);
+      if (!this.reportedCheckFailures.has(failure)) {
+        this.reportedCheckFailures.add(failure);
+        this.telemetry.sendTelemetryEvent("projectCheckFailed", properties);
+      }
+    } catch (error) {
+      this.terminal.debug(
+        "dbtProject:reportFailedRecheck",
+        "Could not report the failed project check",
+        error,
+      );
+    }
   }
 
   /**
@@ -1059,11 +1145,20 @@ export class DBTProject implements Disposable {
     return projectHealthcheck;
   }
 
-  async initialize(): Promise<void> {
+  /**
+   * Initializes the project on a new dbt process, after dbt was installed or
+   * its interpreter changed: a running process keeps the interpreter it was
+   * started with, and can miss packages installed since.
+   */
+  async restart(trigger: RecheckTrigger): Promise<void> {
+    await this.recheck(trigger, () => this.initialize(true));
+  }
+
+  async initialize(restartProcess = false): Promise<void> {
     // Create command queue for this project
     this.createQueue("all");
 
-    await this.initializeIntegration();
+    await this.initializeIntegration(restartProcess);
 
     // ensure all watchers are cleaned up
     if (this.dbtProjectLog) {
@@ -1076,7 +1171,7 @@ export class DBTProject implements Disposable {
     );
   }
 
-  private async initializeIntegration(): Promise<void> {
+  private async initializeIntegration(restartProcess: boolean): Promise<void> {
     const dbtIntegrationMode = getDbtIntegrationMode();
     // A project can be registered while the Python extension is still
     // activating; the check below reads the interpreter, which is not known
@@ -1092,6 +1187,11 @@ export class DBTProject implements Disposable {
       return;
     }
     try {
+      if (restartProcess) {
+        // Right before `initialize`, which then initializes the new process.
+        // Only the integrations that keep one running have this.
+        this.getCurrentProjectIntegration().restartPythonBridge?.();
+      }
       await this.dbtProjectIntegration.initialize();
     } catch (error) {
       // dbt-integration's `PythonInterpreterNotFound`: the interpreter doesn't exist.
@@ -1122,6 +1222,7 @@ export class DBTProject implements Disposable {
    * environment, then initialize, refresh the config and rebuild the manifest.
    * Settles when done; failures land in diagnostics. */
   async reparseProject(): Promise<void> {
+    this.checkedEnvironment = this.currentEnvironment();
     await this.dbtProjectIntegration.reparseProject();
   }
 
@@ -2749,6 +2850,26 @@ export class DBTProject implements Disposable {
       .projectConfigDiagnostics.some(({ severity }) => severity === "error");
   }
 
+  /** The error the failed project check shows, in telemetry's terms. */
+  private describeCheckError(): {
+    errorPhase: ProjectErrorPhase;
+    errorKind: string;
+    diagnosticCategory: string;
+  } {
+    // The check's own error first: an older parse error can still stand.
+    const error =
+      this.getCurrentProjectIntegration()
+        .getDiagnostics()
+        .projectConfigDiagnostics.find(
+          ({ severity }) => severity === "error",
+        ) ?? this.getBlockingDiagnostic();
+    return {
+      errorPhase: this.getErrorPhase(),
+      errorKind: error ? classifyLineageError(error.message) : "unknown",
+      diagnosticCategory: error?.category ?? "unknown",
+    };
+  }
+
   /**
    * Notes when the project check fails, and sends `projectCheckPassed` when a
    * failed check passes, whether or not a graph follows. Runs on every
@@ -2758,25 +2879,17 @@ export class DBTProject implements Disposable {
     try {
       const failed = this.isProjectCheckFailed();
       if (failed && this.failedCheck === undefined) {
-        // The check's own error first: an older parse error can still stand.
-        const error =
-          this.getCurrentProjectIntegration()
-            .getDiagnostics()
-            .projectConfigDiagnostics.find(
-              ({ severity }) => severity === "error",
-            ) ?? this.getBlockingDiagnostic();
-        this.failedCheck = {
-          since: Date.now(),
-          errorPhase: this.getErrorPhase(),
-          errorKind: error ? classifyLineageError(error.message) : "unknown",
-          diagnosticCategory: error?.category ?? "unknown",
-        };
+        this.failedCheck = { since: Date.now(), ...this.describeCheckError() };
       } else if (!failed && this.failedCheck !== undefined) {
         const { since, ...properties } = this.failedCheck;
         this.failedCheck = undefined;
-        this.telemetry.sendTelemetryEvent("projectCheckPassed", properties, {
-          msSinceCheckFailed: Date.now() - since,
-        });
+        this.telemetry.sendTelemetryEvent(
+          "projectCheckPassed",
+          this.runningRecheck
+            ? { ...properties, trigger: this.runningRecheck }
+            : properties,
+          { msSinceCheckFailed: Date.now() - since },
+        );
       }
     } catch (error) {
       this.terminal.debug(
