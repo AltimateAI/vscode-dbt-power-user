@@ -38,6 +38,10 @@ import {
   handleExecutionsExhausted,
   updateCachedAvailableExecutions,
 } from "./services/creditsService";
+import {
+  noteAltimateCredentialsChanged,
+  showDipprMigrationNotice,
+} from "./services/dipprMigrationNotice";
 import { StatusBars } from "./statusbar";
 import { TelemetryService } from "./telemetry";
 import { TelemetryEvents } from "./telemetry/events";
@@ -264,6 +268,14 @@ export class DBTPowerUserExtension implements Disposable {
         if (!e.affectsConfiguration("dbt")) {
           return;
         }
+        // An open Dippr migration prompt belongs to the account it was shown for.
+        if (
+          e.affectsConfiguration("dbt.altimateAiKey") ||
+          e.affectsConfiguration("dbt.altimateInstanceName") ||
+          e.affectsConfiguration("dbt.altimateUrl")
+        ) {
+          noteAltimateCredentialsChanged();
+        }
         // Credentials changed (sign-in / sign-out / instance switch): the initial
         // activation fetch is gated on auth and never retried, so refresh here.
         if (
@@ -381,6 +393,10 @@ export class DBTPowerUserExtension implements Disposable {
       // Fetch credits balance if user is authenticated (failures are silently ignored)
       if (this.altimateAuthService.isAuthenticated()) {
         void fetchAndCacheCredits(this.altimateRequest);
+        void showDipprMigrationNotice(
+          this.altimateRequest,
+          context.globalState,
+        );
       }
       // Keep the cached credits balance live: the backend sets an
       // `X-Credits-Remaining` header on every response, so each action updates
