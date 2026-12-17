@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "async_hooks";
 import { accessSync, constants, statSync } from "fs";
-import { delimiter, join } from "path";
+import { delimiter, isAbsolute, join, resolve } from "path";
 
 // dbt-integration reports the original spawn error to the terminal but returns
 // only a boolean. Keep it local to this detection: a later Fusion candidate
@@ -10,12 +10,15 @@ export const detectionFailure = new AsyncLocalStorage<{ command?: string }>();
 export function executableCandidates(
   command: string,
   env: NodeJS.ProcessEnv,
+  cwd?: string,
 ): string[] {
   if (!command) {
     return [];
   }
+  const fromCwd = (path: string) =>
+    cwd && !isAbsolute(path) ? resolve(cwd, path) : path;
   if (/[\\/]/.test(command) || command === "." || command === "..") {
-    return [command];
+    return [fromCwd(command)];
   }
   // Windows reads environment names in any case (`Path`, `PATHEXT`), and the
   // merged environment there can carry a process `Path` next to a `PATH` set
@@ -34,17 +37,18 @@ export function executableCandidates(
     .split(delimiter)
     .filter(Boolean)
     .flatMap((dir) =>
-      extensions.map((extension) => join(dir, command + extension)),
+      extensions.map((extension) => join(fromCwd(dir), command + extension)),
     );
 }
 
 export function executableProblem(
   command: string | string[],
   env: NodeJS.ProcessEnv = process.env,
+  cwd?: string,
 ): string | undefined {
   const paths = Array.isArray(command)
     ? command
-    : executableCandidates(command, env);
+    : executableCandidates(command, env, cwd);
   let problem: string | undefined;
   for (const path of paths) {
     try {

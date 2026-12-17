@@ -14,6 +14,7 @@ import {
   fusionButton,
   HeldNote,
   heldNoteAnswer,
+  isInterpreterPath,
   PythonEnvironment,
   PythonInterpreterPromptAnswer,
   withHeldNote,
@@ -43,13 +44,17 @@ export function integrationNeedsPython(dbtIntegrationMode: string): boolean {
 export function awaitingPythonExtension(
   dbtIntegrationMode: string,
   pythonEnvironment: PythonEnvironment,
+  pythonInstalled?: boolean,
 ): boolean {
   return (
     integrationNeedsPython(dbtIntegrationMode) &&
     !pythonEnvironment.pythonExtensionAvailable &&
-    !interpreterExists(
-      pythonEnvironment.pythonPath,
-      environmentOf(pythonEnvironment),
+    !(
+      pythonInstalled ??
+      interpreterExists(
+        pythonEnvironment.pythonPath,
+        environmentOf(pythonEnvironment),
+      )
     )
   );
 }
@@ -187,9 +192,7 @@ export class DBTClient implements Disposable {
     const failure: { command?: string } = {};
     const dbtInstalled =
       problem ||
-      (needsPython &&
-        !this.pythonEnvironment.pythonExtensionAvailable &&
-        !pythonInstalled)
+      awaitingPythonExtension(mode, this.pythonEnvironment, pythonInstalled)
         ? false
         : await detectionFailure.run(failure, () =>
             this.dbtDetectionFactory().detectDBT(),
@@ -222,7 +225,11 @@ export class DBTClient implements Disposable {
       reason =
         executableProblem(failure.command, env) ??
         `Execution of "${failure.command}" was denied. Check file permissions and security restrictions.`;
-    } else if (mode === "cloud" && pythonInstalled && isAbsolute(python)) {
+    } else if (
+      mode === "cloud" &&
+      pythonInstalled &&
+      isInterpreterPath(python)
+    ) {
       // A directory can look like a missing command on Windows.
       reason = executableProblem(
         ["dbt", "dbt.exe"].map((name) => join(dirname(python), name)),

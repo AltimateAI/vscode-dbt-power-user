@@ -437,7 +437,7 @@ describe("DBTProject Test Suite", () => {
       expect(mockProjectIntegration.initialize).toHaveBeenCalled();
     });
 
-    function makeProject() {
+    function makeProject(root = "/test/project") {
       return new DBTProject(
         mockPythonEnvironment,
         dbtProjectLogFactory as any,
@@ -451,7 +451,7 @@ describe("DBTProject Test Suite", () => {
         mockValidationProvider,
         mockAltimateAuthService,
         mockRunHistoryService,
-        vscode.Uri.file("/test/project"),
+        vscode.Uri.file(root),
         {},
         mockManifestChangedEmitter,
       );
@@ -558,6 +558,37 @@ describe("DBTProject Test Suite", () => {
 
         expect(mockProjectIntegration.initialize).toHaveBeenCalled();
       });
+
+      it.each(["./src", "src"])(
+        "checks %s in the project working directory",
+        async (python) => {
+          const root = fs.mkdtempSync(path.join(os.tmpdir(), "dbt-project-"));
+          try {
+            const candidate = path.join(root, "src");
+            fs.writeFileSync(candidate, "", { mode: 0o755 });
+            mockPythonEnvironment.getPythonPath.mockReturnValue(python);
+            mockPythonEnvironment.getEnvironmentVariables = jest.fn(() => ({
+              PATH: ".",
+            }));
+            dbtProject = makeProject(root);
+            await dbtProject.initialize();
+            expect(mockProjectIntegration.initialize).toHaveBeenCalledTimes(1);
+
+            fs.unlinkSync(candidate);
+            fs.mkdirSync(candidate);
+            await dbtProject.initialize();
+            expect(mockProjectIntegration.initialize).toHaveBeenCalledTimes(1);
+            expect(
+              mockPythonEnvironment.showInterpreterNotFound,
+            ).toHaveBeenCalledWith(
+              python,
+              expect.stringContaining(`"${candidate}" is a directory`),
+            );
+          } finally {
+            fs.rmSync(root, { recursive: true, force: true });
+          }
+        },
+      );
 
       it("reports a folder's interpreter directory before starting its bridge", async () => {
         withMode("core");

@@ -380,6 +380,18 @@ describe("DBTClient without the Python extension", () => {
     }
   });
 
+  it("reports an unusable Cloud interpreter even with the Python extension active", async () => {
+    useSettings({ dbtIntegration: "cloud", dbtPythonPathOverride: "." });
+    const env = new PythonEnvironment(terminal());
+    jest.spyOn(env, "pythonExtensionAvailable", "get").mockReturnValue(true);
+    const detectDBT = jest.fn(async () => true);
+    const dbt = new DBTClient(env, () => ({ detectDBT }));
+    await dbt.detectDBT();
+    expect(detectDBT).not.toHaveBeenCalled();
+    expect(dbt.dbtInstalled).toBe(false);
+    expect(messages()).toEqual([expect.stringContaining('"." is a directory')]);
+  });
+
   it("checks the adjacent Cloud CLI directory even when detection returns only false", async () => {
     const bin = fs.mkdtempSync(path.join(os.tmpdir(), "dbt-cloud-"));
     try {
@@ -387,11 +399,20 @@ describe("DBTClient without the Python extension", () => {
       fs.writeFileSync(python, "", { mode: 0o755 });
       const dbt = path.join(bin, "dbt.exe");
       fs.mkdirSync(dbt);
+      for (const dir of [bin, path.relative(process.cwd(), bin)]) {
+        useSettings({
+          dbtIntegration: "cloud",
+          dbtPythonPathOverride: path.join(dir, "python"),
+        });
+        (window.showErrorMessage as jest.Mock).mockClear();
+        await client(false);
+        expect(messages()).toEqual([
+          expect.stringContaining(
+            `"${path.join(dir, "dbt.exe")}" is a directory`,
+          ),
+        ]);
+      }
       useSettings({ dbtIntegration: "cloud", dbtPythonPathOverride: python });
-      await client(false);
-      expect(messages()).toEqual([
-        expect.stringContaining(`"${dbt}" is a directory`),
-      ]);
       fs.renameSync(dbt, path.join(bin, "dbt"));
       fs.writeFileSync(dbt, "", { mode: 0o755 });
       (window.showErrorMessage as jest.Mock).mockClear();

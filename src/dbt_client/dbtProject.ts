@@ -1199,7 +1199,12 @@ export class DBTProject implements Disposable {
     const python =
       integrationNeedsPython(dbtIntegrationMode) && this.getPythonPath();
     const problem =
-      python && executableProblem(python, this.currentEnvironment());
+      python &&
+      executableProblem(
+        python,
+        this.currentEnvironment(),
+        this.projectRoot.fsPath,
+      );
     if (python && problem) {
       void this.PythonEnvironment.showInterpreterNotFound(python, problem);
       return;
