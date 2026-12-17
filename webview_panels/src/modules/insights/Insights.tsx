@@ -15,11 +15,14 @@ import classes from "./insights.module.scss";
 
 const Insights = (): JSX.Element => {
   useTenantInfo();
-  const [deferRequest, setDeferRequest] = useState(0);
+  const [deferRequest, setDeferRequest] = useState({ id: 0, root: "" });
   useEffect(() => {
     const openSettings = (event: MessageEvent<IncomingMessageProps>) => {
       if (event.data.command === "openDeferSettings") {
-        setDeferRequest((request) => request + 1);
+        setDeferRequest(({ id }) => ({
+          id: id + 1,
+          root: event.data.args.body as string,
+        }));
       }
     };
     window.addEventListener("message", openSettings);
@@ -41,7 +44,7 @@ const Insights = (): JSX.Element => {
     const list = [
       {
         label: "Defer to prod",
-        component: <DeferToProduction />,
+        component: <DeferToProduction initialRoot={deferRequest.root} />,
       },
       {
         label: "Project Governance",
@@ -60,7 +63,7 @@ const Insights = (): JSX.Element => {
         component: <Notebooks />,
       },
     ];
-  }, [notebooksEnabled]);
+  }, [notebooksEnabled, deferRequest.root]);
 
   return (
     <Container className={classes.insightsContainer}>
@@ -75,7 +78,7 @@ const Insights = (): JSX.Element => {
             <FeedbackButton url="https://form.jotform.com/251114272082143" />
           </Stack>
         </Stack>
-        <Tabs key={deferRequest} tabs={tabs} />
+        <Tabs key={deferRequest.id} tabs={tabs} />
       </Stack>
 
       {/* <Row>

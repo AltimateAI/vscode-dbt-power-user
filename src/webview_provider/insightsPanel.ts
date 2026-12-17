@@ -153,16 +153,32 @@ export class InsightsPanel extends AltimateWebviewProvider {
     );
   }
 
-  private pendingDeferProject?: string;
+  private readonly pendingDeferProjects: string[] = [];
+  private selectedDeferProject?: string;
+
+  protected onWebviewReady() {
+    super.onWebviewReady();
+    for (const root of this.pendingDeferProjects.splice(0)) {
+      this.sendResponseToWebview({ command: "openDeferSettings", data: root });
+    }
+  }
 
   protected async onEvent(event: SharedStateEventEmitterProps) {
     if (event.command !== "openDeferSettings") {
       return super.onEvent(event);
     }
-    this.pendingDeferProject = event.payload.projectRoot as string;
+    const root = event.payload.projectRoot as string;
     if (this.isWebviewReady) {
-      this.sendResponseToWebview({ command: event.command });
+      this.sendResponseToWebview({ command: event.command, data: root });
+    } else {
+      this.pendingDeferProjects.push(root);
     }
+  }
+
+  private getDeferProject(root: string) {
+    return this.dbtProjectContainer
+      .getProjects()
+      .find((project) => project.projectRoot.fsPath === root);
   }
 
   private getCurrentProject() {
@@ -239,9 +255,7 @@ export class InsightsPanel extends AltimateWebviewProvider {
         });
       }
 
-      const project = this.dbtProjectContainer.findDBTProject(
-        Uri.file(params.projectRoot),
-      );
+      const project = this.getDeferProject(params.projectRoot);
       if (
         !(
           currentConfig[root].deferToProduction ===
@@ -261,6 +275,9 @@ export class InsightsPanel extends AltimateWebviewProvider {
           },
           async () => {
             await project?.applyDeferConfig();
+            if (this.selectedDeferProject !== params.projectRoot) {
+              return;
+            }
             const config = project?.getDeferConfig();
             if (config?.manifestPathType === ManifestPathType.LOCAL) {
               this._panel?.webview.postMessage({
@@ -771,12 +788,11 @@ export class InsightsPanel extends AltimateWebviewProvider {
         commands.executeCommand("dbtPowerUser.clearAltimateScanResults", {});
         break;
       case "getDeferToProductionConfig":
-        const projectRoot =
-          (params.projectRoot as string) || this.pendingDeferProject;
-        this.pendingDeferProject = undefined;
+        const projectRoot = params.projectRoot as string;
         const project = projectRoot
-          ? this.dbtProjectContainer.findDBTProject(Uri.file(projectRoot))
+          ? this.getDeferProject(projectRoot)
           : this.getCurrentProject();
+        this.selectedDeferProject = project?.projectRoot.fsPath;
         if (!project) {
           this.sendResponseToWebview({
             command: "response",

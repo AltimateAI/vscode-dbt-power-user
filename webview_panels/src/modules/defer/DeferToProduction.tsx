@@ -1,3 +1,6 @@
+import { IncomingMessageProps } from "@modules/app/types";
+import { panelLogger } from "@modules/logger";
+import PreviewFeatureIcon from "@modules/previewFeature/PreviewFeatureIcon";
 import {
   Card,
   CardBody,
@@ -9,19 +12,16 @@ import {
   Label,
   Select,
 } from "@uicore";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { executeRequestInSync } from "../app/requestExecutor";
+import { ManifestPathType } from "./constants";
 import classes from "./defer.module.scss";
-import { IncomingMessageProps } from "@modules/app/types";
+import { ManifestSelection } from "./ManifestSelection";
 import {
   DbtIntegrationMode,
   DbtProject,
   DeferToProductionProps,
 } from "./types";
-import { ManifestPathType } from "./constants";
-import { ManifestSelection } from "./ManifestSelection";
-import { panelLogger } from "@modules/logger";
-import PreviewFeatureIcon from "@modules/previewFeature/PreviewFeatureIcon";
 
 const DefaultDeferState = {
   deferToProduction: false,
@@ -32,7 +32,11 @@ const DefaultDeferState = {
   dbtCoreIntegrationId: undefined,
 };
 
-const DeferToProduction = (): JSX.Element => {
+const DeferToProduction = ({
+  initialRoot = "",
+}: {
+  initialRoot?: string;
+}): JSX.Element => {
   const [
     {
       deferToProduction,
@@ -47,6 +51,7 @@ const DeferToProduction = (): JSX.Element => {
   const [fetchingProjectIntegrations, setFetchingProjectIntegrations] =
     useState(false);
   const [dbtProjects, setDbtProjects] = useState<DbtProject[]>([]);
+  const selectedRoot = useRef(initialRoot);
   const [dbtProjectRoot, setDbtProjectRoot] = useState("");
   const [dbtIntegrationMode, setDbtIntegrationMode] = useState(
     DbtIntegrationMode.CORE,
@@ -59,6 +64,7 @@ const DeferToProduction = (): JSX.Element => {
     dbtIntegrationMode: DbtIntegrationMode;
   }) => {
     setDeferState(args.config || DefaultDeferState);
+    selectedRoot.current = args.projectPath;
     setDbtProjectRoot(args.projectPath);
     setDbtIntegrationMode(args.dbtIntegrationMode);
   };
@@ -68,6 +74,9 @@ const DeferToProduction = (): JSX.Element => {
       const { command, args } = event.data;
       switch (command) {
         case "renderDeferConfig":
+          if (args.projectPath !== selectedRoot.current) {
+            return;
+          }
           updateDeferState(
             args as {
               config: DeferToProductionProps;
@@ -101,7 +110,10 @@ const DeferToProduction = (): JSX.Element => {
   const loadProjects = async () => {
     const projects = await executeRequestInSync("getProjects", {});
     const localProjects = projects as DbtProject[];
-    if (localProjects.length === 1) {
+    if (
+      localProjects.length === 1 &&
+      (!initialRoot || localProjects[0].projectRoot === initialRoot)
+    ) {
       setDbtProjectRoot(localProjects[0].projectRoot);
       setShowProjectDropdown(false);
     } else {
@@ -111,12 +123,15 @@ const DeferToProduction = (): JSX.Element => {
 
   const loadDeferConfig = async () => {
     const response = (await executeRequestInSync("getDeferToProductionConfig", {
-      projectRoot: dbtProjectRoot,
+      projectRoot: dbtProjectRoot || initialRoot,
     })) as {
       config: DeferToProductionProps;
       projectPath: string;
       dbtIntegrationMode: DbtIntegrationMode;
     };
+    if (selectedRoot.current && response.projectPath !== selectedRoot.current) {
+      return;
+    }
     updateDeferState(response);
     if (response.config) {
       await handleRemoteManifestIntegration(response.config);
@@ -160,7 +175,10 @@ const DeferToProduction = (): JSX.Element => {
       ],
       projectRoot: dbtProjectRoot,
     });
-    if ((response as { updated: boolean }).updated) {
+    if (
+      selectedRoot.current === dbtProjectRoot &&
+      (response as { updated: boolean }).updated
+    ) {
       updateDeferAndFavorState({ key: name, value: checked });
     }
   };
@@ -189,6 +207,7 @@ const DeferToProduction = (): JSX.Element => {
     label: string;
     value: string;
   }) => {
+    selectedRoot.current = selectedOption.value;
     setDbtProjectRoot(selectedOption.value);
     setDeferState(DefaultDeferState);
   };
@@ -261,15 +280,15 @@ const DeferToProduction = (): JSX.Element => {
               {dbtIntegrationMode !== DbtIntegrationMode.CLOUD ? (
                 <>
                   <ManifestSelection
-                      fetchingProjectIntegrations={fetchingProjectIntegrations}
-                      dbtProjectRoot={dbtProjectRoot}
-                      manifestPathForDeferral={manifestPathForDeferral}
-                      manifestPathType={manifestPathType}
-                      projectIntegrations={projectIntegrations}
-                      dbtCoreIntegrationId={dbtCoreIntegrationId}
-                      setDeferState={setDeferState}
-                      setProjectIntegrations={setProjectIntegrations}
-                    />
+                    fetchingProjectIntegrations={fetchingProjectIntegrations}
+                    dbtProjectRoot={dbtProjectRoot}
+                    manifestPathForDeferral={manifestPathForDeferral}
+                    manifestPathType={manifestPathType}
+                    projectIntegrations={projectIntegrations}
+                    dbtCoreIntegrationId={dbtCoreIntegrationId}
+                    setDeferState={setDeferState}
+                    setProjectIntegrations={setProjectIntegrations}
+                  />
                 </>
               ) : null}
               <FormGroup switch className={classes.formSwitch}>

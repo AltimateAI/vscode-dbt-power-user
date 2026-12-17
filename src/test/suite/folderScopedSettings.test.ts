@@ -539,6 +539,16 @@ describe("reads in the extension pass the project, file or folder", () => {
     await apply();
     expect(show).toHaveBeenCalledTimes(3);
 
+    fs.mkdirSync(file);
+    fs.writeFileSync(path.join(file, "manifest.json"), "{}");
+    await apply();
+    expect(applyDeferConfig).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        deferToProduction: true,
+        manifestPathForDeferral: file,
+      }),
+    );
+
     config.deferToProduction = false;
     await apply();
     config.deferToProduction = true;
@@ -695,29 +705,44 @@ describe("reads in the extension pass the project, file or folder", () => {
         deferToProduction: false,
         manifestPathForDeferral: "production",
       };
-      const postMessage = jest.fn();
+      const postMessage =
+        jest.fn<
+          (message: { command: string; args: { body: string } }) => void
+        >();
       panel._panel = { webview: { postMessage } };
       panel.isWebviewReady = ready;
       panel.dbtTerminal = { debug: jest.fn() };
+      panel.pendingDeferProjects = [];
+      const projects = [DBT_FOLDER, DOCS_FOLDER].map((root) => ({
+        projectRoot: Uri.file(root),
+        getDeferConfig: () => config,
+      }));
       panel.dbtProjectContainer = {
-        findDBTProject: (uri: Uri) => ({
-          projectRoot: uri,
-          getDeferConfig: () => config,
-        }),
+        getProjects: () => projects,
+        findDBTProject: () => projects[1],
       };
       windowAny.activeTextEditor = ready
         ? { document: { uri: Uri.file(DOCS_FOLDER) } }
         : undefined;
-      await panel.onEvent({
-        command: "openDeferSettings",
-        payload: { projectRoot: DBT_FOLDER },
+      const open = (projectRoot: string) =>
+        panel.onEvent({
+          command: "openDeferSettings",
+          payload: { projectRoot },
+        });
+      await open(DBT_FOLDER);
+      await panel.handleCommand({
+        command: "getDeferToProductionConfig",
+        projectRoot: DOCS_FOLDER,
       });
-      if (ready) {
-        expect(postMessage).toHaveBeenCalledWith(
-          expect.objectContaining({ command: "openDeferSettings" }),
-        );
+      await open(DOCS_FOLDER);
+      if (!ready) {
+        panel.onWebviewReady();
       }
-      for (const projectRoot of ["", DBT_FOLDER, DOCS_FOLDER]) {
+      const roots = postMessage.mock.calls
+        .filter(([message]) => message.command === "openDeferSettings")
+        .map(([message]) => message.args.body);
+      expect(roots).toEqual([DBT_FOLDER, DOCS_FOLDER]);
+      for (const projectRoot of roots) {
         await panel.handleCommand({
           command: "getDeferToProductionConfig",
           projectRoot,
@@ -726,7 +751,7 @@ describe("reads in the extension pass the project, file or folder", () => {
           expect.objectContaining({
             args: expect.objectContaining({
               body: expect.objectContaining({
-                projectPath: projectRoot || DBT_FOLDER,
+                projectPath: projectRoot,
                 config,
               }),
             }),
@@ -735,6 +760,31 @@ describe("reads in the extension pass the project, file or folder", () => {
       }
     },
   );
+
+  it("does not substitute an enclosing project for an unregistered root", async () => {
+    const panel = Object.create(InsightsPanel.prototype);
+    const parent = {
+      projectRoot: Uri.file(DBT_FOLDER),
+      getDeferConfig: jest.fn(),
+    };
+    panel.dbtProjectContainer = {
+      getProjects: () => [parent],
+      findDBTProject: () => parent,
+    };
+    panel.dbtTerminal = { debug: jest.fn() };
+    panel.sendResponseToWebview = jest.fn();
+    await panel.handleCommand({
+      command: "getDeferToProductionConfig",
+      projectRoot: path.join(DBT_FOLDER, "removed"),
+    });
+    expect(panel.sendResponseToWebview).toHaveBeenCalledWith(
+      expect.objectContaining({ error: "No project selected" }),
+    );
+    expect(parent.getDeferConfig).not.toHaveBeenCalled();
+    windowAny.activeTextEditor = { document: { uri: Uri.file(MODEL) } };
+    await panel.handleCommand({ command: "getDeferToProductionConfig" });
+    expect(parent.getDeferConfig).toHaveBeenCalledTimes(1);
+  });
 
   it("rechecks a saved enabled path when deferral is effectively off", async () => {
     const saved = {
@@ -750,15 +800,24 @@ describe("reads in the extension pass the project, file or folder", () => {
     panel._panel = { webview: { postMessage } };
     panel.dbtTerminal = { debug: jest.fn(), info: jest.fn(), error: jest.fn() };
     panel.dbtProjectContainer = {
-      findDBTProject: () => ({
-        applyDeferConfig,
-        getDeferConfig: () => disabled,
-      }),
+      getProjects: () =>
+        [DBT_FOLDER, DOCS_FOLDER].map((root) => ({
+          projectRoot: Uri.file(root),
+          applyDeferConfig,
+          getDeferConfig: () => disabled,
+        })),
     };
-    await panel.updateDeferConfig("retry", {
+    const load = (projectRoot: string) =>
+      panel.handleCommand({
+        command: "getDeferToProductionConfig",
+        projectRoot,
+      });
+    await load(DBT_FOLDER);
+    const update = {
       projectRoot: DBT_FOLDER,
       config: [{ key: "deferToProduction", value: true }],
-    });
+    };
+    await panel.updateDeferConfig("retry", update);
     expect(applyDeferConfig).toHaveBeenCalledTimes(1);
     expect(postMessage).toHaveBeenLastCalledWith({
       command: "renderDeferConfig",
@@ -767,6 +826,14 @@ describe("reads in the extension pass the project, file or folder", () => {
         projectPath: DBT_FOLDER,
       }),
     });
+
+    postMessage.mockClear();
+    applyDeferConfig.mockImplementation(() => load(DOCS_FOLDER));
+    await panel.updateDeferConfig("switch", update);
+    expect(applyDeferConfig).toHaveBeenCalledTimes(2);
+    expect(postMessage).not.toHaveBeenCalledWith(
+      expect.objectContaining({ command: "renderDeferConfig" }),
+    );
   });
 
   it("the Insights panel updates the defer config the project's folder holds", async () => {
@@ -778,10 +845,13 @@ describe("reads in the extension pass the project, file or folder", () => {
     panel.sendResponseToWebview = jest.fn();
     const applyDeferConfig = jest.fn(async () => undefined);
     panel.dbtProjectContainer = {
-      findDBTProject: jest.fn(() => ({
-        applyDeferConfig,
-        getDeferConfig: DeferConfig.createCoreDefaults,
-      })),
+      getProjects: () => [
+        {
+          projectRoot: Uri.file(DBT_FOLDER),
+          applyDeferConfig,
+          getDeferConfig: DeferConfig.createCoreDefaults,
+        },
+      ],
     };
     await panel.updateDeferConfig(undefined, {
       projectRoot: DBT_FOLDER,

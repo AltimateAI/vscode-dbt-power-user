@@ -3043,13 +3043,15 @@ export class DBTProject implements Disposable {
     ) {
       const target = resolved && path.resolve(root, resolved);
       const name = target && path.basename(target);
-      const directory =
-        target &&
-        ((pathsIgnoreCase() ? name?.toLowerCase() : name) === MANIFEST_FILE
-          ? path.dirname(target)
-          : target);
-      const manifest = directory && path.join(directory, MANIFEST_FILE);
+      let manifest = target;
       try {
+        const directory =
+          target &&
+          (pathsIgnoreCase() ? name?.toLowerCase() : name) === MANIFEST_FILE &&
+          !statSync(target, { throwIfNoEntry: false })?.isDirectory()
+            ? path.dirname(target)
+            : target;
+        manifest = directory && path.join(directory, MANIFEST_FILE);
         if (manifest && statSync(manifest).isFile()) {
           accessSync(manifest, constants.R_OK);
           warnings.delete(root);
