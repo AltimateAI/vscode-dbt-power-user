@@ -1,9 +1,10 @@
 import { DBTDetection } from "@altimateai/dbt-integration";
 import { existsSync } from "fs";
 import { inject } from "inversify";
-import { delimiter, isAbsolute, join } from "path";
+import { delimiter, dirname, isAbsolute, join } from "path";
 import { commands, Disposable, EventEmitter, window } from "vscode";
 import { DBTInstallationVerificationEvent } from "./dbtVersionEvent";
+import { detectionFailure, executableProblem } from "./executable";
 import { getDbtIntegrationMode } from "./integrationMode";
 import {
   fusionButton,
@@ -195,12 +196,21 @@ export class DBTClient implements Disposable {
     });
     this.shownError = false;
     this._dbtInstalled = undefined;
-    this._pythonInstalled = this.pythonPathExists();
     // The dbt Cloud CLI is found on PATH without an interpreter, but every
     // command then needs one: don't report it until the extension is there.
-    this._dbtInstalled = this.pythonExtensionMissing()
-      ? false
-      : await this.dbtDetectionFactory().detectDBT();
+    const python = this.pythonEnvironment.pythonPath;
+    const mode = getDbtIntegrationMode();
+    const problem =
+      integrationNeedsPython(mode) &&
+      executableProblem(python, environmentOf(this.pythonEnvironment));
+    this._pythonInstalled = !problem && this.pythonPathExists();
+    const failure: { command?: string } = {};
+    this._dbtInstalled =
+      problem || this.pythonExtensionMissing()
+        ? false
+        : await detectionFailure.run(failure, () =>
+            this.dbtDetectionFactory().detectDBT(),
+          );
     // Refresh cached Python version — by this point the Python extension
     // has settled after an interpreter change
     await this.pythonEnvironment.refreshPythonVersion();
@@ -213,8 +223,39 @@ export class DBTClient implements Disposable {
       "dbtPowerUser.dbtInstalled",
       this._dbtInstalled,
     );
-    if (!this._dbtInstalled) {
+    if (this._dbtInstalled) {
+      return;
+    }
+    let reason = problem;
+    if (failure.command) {
+      reason =
+        executableProblem(failure.command) ??
+        `Execution of "${failure.command}" was denied. Check file permissions and security restrictions.`;
+    } else if (mode === "cloud" && this._pythonInstalled) {
+      // A directory can look like a missing command on Windows. Check the
+      // same adjacent candidate as dbt-integration's getDBTPath.
+      const cli = ["dbt", "dbt.exe"]
+        .map((name) => join(dirname(python), name))
+        .find(existsSync);
+      reason = cli && executableProblem(cli);
+    }
+    if (!reason) {
       this.showErrorIfDbtOrPythonNotInstalled();
+      return;
+    }
+    this.shownError = true;
+    if (problem || mode === "core" || mode === "corecommand") {
+      void this.pythonEnvironment.showInterpreterNotFound(python, reason);
+    } else {
+      const fusion = mode === "fusion";
+      this.heldSwitchNotice?.notInstalledShown(
+        fusion ? "dbtFusionNotFound" : "dbtCloudCliNotFound",
+      );
+      window.showErrorMessage(
+        fusion
+          ? `${reason} Fix this path or install dbt Fusion on PATH.`
+          : `${reason} Check the dbt executable beside Python or on PATH.`,
+      );
     }
   }
 

@@ -65,7 +65,7 @@ import {
   window,
   workspace,
 } from "vscode";
-import { awaitingPythonExtension } from ".";
+import { awaitingPythonExtension, integrationNeedsPython } from ".";
 import { AltimateRequest, ModelNode } from "../altimate";
 import { AltimateAuthService } from "../services/altimateAuthService";
 import { RunHistoryService } from "../services/runHistoryService";
@@ -96,6 +96,7 @@ import {
 } from "./event/manifestCacheChangedEvent";
 import { ProjectConfigChangedEvent } from "./event/projectConfigChangedEvent";
 import { RunResultsEvent } from "./event/runResultsEvent";
+import { executableProblem } from "./executable";
 import { getDbtIntegrationMode } from "./integrationMode";
 import { isPackageInstall } from "./packageInstallCommand";
 import { isInFolder, PythonEnvironment } from "./pythonEnvironment";
@@ -1193,6 +1194,14 @@ export class DBTProject implements Disposable {
         "DbtProject",
         `Not initializing the ${dbtIntegrationMode} integration of the dbt project at ${this.projectRoot} until the Python extension is installed`,
       );
+      return;
+    }
+    const python =
+      integrationNeedsPython(dbtIntegrationMode) && this.getPythonPath();
+    const problem =
+      python && executableProblem(python, this.currentEnvironment());
+    if (python && problem) {
+      void this.PythonEnvironment.showInterpreterNotFound(python, problem);
       return;
     }
     try {

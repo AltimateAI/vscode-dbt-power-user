@@ -253,6 +253,13 @@ export class PythonEnvironment {
       this.interpreterChanges,
       this.envVarChanges,
       workspace.onDidChangeConfiguration((event) => {
+        if (
+          this.executionDetails &&
+          this._pythonExtensionAvailable &&
+          event.affectsConfiguration("dbt.dbtPythonPathOverride")
+        ) {
+          this.interpreterChanged(undefined);
+        }
         if (event.affectsConfiguration("terminal.integrated.env")) {
           this.envVarChanges.fire(undefined);
         }
@@ -360,11 +367,15 @@ export class PythonEnvironment {
    * window. Picking one fires `onPythonEnvironmentChanged`, which
    * re-initializes the projects.
    */
-  async showInterpreterNotFound(interpreterPath: string): Promise<void> {
-    if (this.reportedMissingInterpreters.has(interpreterPath)) {
+  async showInterpreterNotFound(
+    interpreterPath: string,
+    problem?: string,
+  ): Promise<void> {
+    const key = problem ?? interpreterPath;
+    if (this.reportedMissingInterpreters.has(key)) {
       return;
     }
-    this.reportedMissingInterpreters.add(interpreterPath);
+    this.reportedMissingInterpreters.add(key);
     this.interpreterNotFoundShown?.(interpreterPath);
     const held = this.heldNotes?.();
     // An override wins over the Python extension's selection, so only editing
@@ -379,7 +390,9 @@ export class PythonEnvironment {
     ) {
       const answer = await window.showErrorMessage(
         withHeldNote(
-          `The Python interpreter ${interpreterPath} set in dbt.dbtPythonPathOverride was not found. Change the setting to an interpreter that exists.`,
+          problem
+            ? `${problem} Set dbt.dbtPythonPathOverride to a Python executable.`
+            : `The Python interpreter ${interpreterPath} set in dbt.dbtPythonPathOverride was not found. Change the setting to an interpreter that exists.`,
           held,
         ),
         PythonInterpreterPromptAnswer.OPEN_SETTING,
@@ -395,9 +408,11 @@ export class PythonEnvironment {
       return;
     }
     await this.promptForInterpreter(
-      this._pythonExtensionAvailable
-        ? `The selected Python interpreter ${interpreterPath} was not found. It may have been moved or deleted. Select another interpreter to use dbt.`
-        : `The Python interpreter ${interpreterPath} was not found, and the Python extension, which selects interpreters, is not installed. Install it, or set dbt.dbtPythonPathOverride to an interpreter that exists.`,
+      problem
+        ? `${problem} Select a Python executable to use dbt.`
+        : this._pythonExtensionAvailable
+          ? `The selected Python interpreter ${interpreterPath} was not found. It may have been moved or deleted. Select another interpreter to use dbt.`
+          : `The Python interpreter ${interpreterPath} was not found, and the Python extension, which selects interpreters, is not installed. Install it, or set dbt.dbtPythonPathOverride to an interpreter that exists.`,
       held,
     );
   }

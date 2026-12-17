@@ -1,3 +1,8 @@
+import {
+  CommandProcessExecutionFactory,
+  DBTCloudDetection,
+  DBTCoreDetection,
+} from "@altimateai/dbt-integration";
 import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
 import * as fs from "fs";
 import * as os from "os";
@@ -10,6 +15,8 @@ import {
   interpreterExists,
 } from "../../dbt_client";
 import { PythonEnvironment } from "../../dbt_client/pythonEnvironment";
+import { StaticRuntimePythonEnvironment } from "../../dbt_client/runtimePythonEnvironmentProvider";
+import { VSCodeDBTTerminal } from "../../dbt_client/vscodeTerminal";
 
 /**
  * Power User for dbt works without the Python extension in the modes that
@@ -165,6 +172,42 @@ describe("interpreter commands without the Python extension", () => {
     expect(awaitingPythonExtension("cloud", env)).toBe(false);
   });
 
+  (process.platform === "win32" ? it.skip : it)(
+    "reports the only match on PATH when it is not executable",
+    async () => {
+      const file = path.join(bin, "py-no-execute");
+      fs.writeFileSync(file, "", { mode: 0o644 });
+      useSettings({ dbtPythonPathOverride: "py-no-execute" });
+      const dbt = new DBTClient(new PythonEnvironment(terminal()), () => ({
+        detectDBT: async () => false,
+      }));
+      await dbt.detectDBT();
+      expect(window.showErrorMessage).toHaveBeenCalledWith(
+        expect.stringContaining(`"${file}" is not executable`),
+        "Open setting",
+      );
+    },
+  );
+
+  it("uses a runnable interpreter after a directory on PATH", async () => {
+    const name = path.basename(process.execPath);
+    fs.mkdirSync(path.join(bin, name));
+    useSettings({
+      dbtPythonPathOverride: name,
+      "integrated.env": {
+        linux: {
+          PATH: [bin, path.dirname(process.execPath)].join(path.delimiter),
+        },
+      },
+    });
+    const dbt = new DBTClient(new PythonEnvironment(terminal()), () => ({
+      detectDBT: async () => true,
+    }));
+    await dbt.detectDBT();
+    expect(dbt.dbtInstalled).toBe(true);
+    expect(window.showErrorMessage).not.toHaveBeenCalled();
+  });
+
   it("finds an override command on the PATH of terminal.integrated.env, not only the process PATH", async () => {
     const termBin = fs.mkdtempSync(path.join(os.tmpdir(), "pu-term-"));
     fs.writeFileSync(path.join(termBin, "py-term-only"), "#!/bin/sh\n", {
@@ -238,6 +281,128 @@ describe("DBTClient without the Python extension", () => {
 
   const messages = () =>
     (window.showErrorMessage as jest.Mock).mock.calls.map((call) => call[0]);
+
+  it.each([
+    ["core", "directory"],
+    ["corecommand", "directory"],
+    ["cloud", "directory"],
+    ...(process.platform === "win32"
+      ? []
+      : [
+          ["core", "file"],
+          ["cloud", "file"],
+        ]),
+  ])("explains a %s launch failure for a %s", async (mode, kind) => {
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), "dbt-bin-"));
+    try {
+      const python = path.join(bin, "python");
+      const command = mode === "cloud" ? path.join(bin, "dbt") : python;
+      if (mode === "cloud") {
+        fs.writeFileSync(python, "", { mode: 0o755 });
+      }
+      if (kind === "directory") {
+        fs.mkdirSync(command);
+      } else {
+        fs.writeFileSync(command, "", { mode: 0o644 });
+      }
+      useSettings({ dbtIntegration: mode, dbtPythonPathOverride: python });
+      (window.createOutputChannel as jest.Mock).mockReturnValueOnce(terminal());
+      const log = new VSCodeDBTTerminal({
+        sendTelemetryError: jest.fn(),
+        sendTelemetryEvent: jest.fn(),
+      } as any);
+      log.debug = jest.fn();
+      const env = new PythonEnvironment(log);
+      const runtime = new StaticRuntimePythonEnvironment(env);
+      const factory = new CommandProcessExecutionFactory(log);
+      const notice = {
+        notInstalledShown: jest.fn(),
+        heldWithoutPython: () => undefined,
+        notifyHeldWithoutDbtCore: async () => false,
+      };
+      const dbt = new DBTClient(
+        env,
+        () =>
+          mode === "cloud"
+            ? new DBTCloudDetection(factory, runtime, log)
+            : new DBTCoreDetection(runtime, factory, log),
+        notice,
+      );
+      (window.showErrorMessage as jest.Mock).mockResolvedValueOnce(
+        "Open setting",
+      );
+      await dbt.detectDBT();
+      await dbt.showErrorIfDbtOrPythonNotInstalled();
+      expect(messages()).toEqual([expect.stringContaining(command)]);
+      expect(messages()[0]).toContain(
+        kind === "directory" ? "is a directory" : "is not executable",
+      );
+      expect(notice.notInstalledShown).toHaveBeenCalledTimes(1);
+      if (mode === "cloud") {
+        expect(messages()[0]).toContain("PATH");
+        expect(notice.notInstalledShown).toHaveBeenCalledWith(
+          "dbtCloudCliNotFound",
+        );
+      } else {
+        expect(notice.notInstalledShown).toHaveBeenCalledWith(
+          "interpreterNotFound",
+          python,
+        );
+        expect(messages()[0]).toContain("dbt.dbtPythonPathOverride");
+        expect(commands.executeCommand).toHaveBeenCalledWith(
+          "workbench.action.openSettings",
+          "dbt.dbtPythonPathOverride",
+        );
+      }
+    } finally {
+      fs.rmSync(bin, { recursive: true, force: true });
+    }
+  });
+
+  it("checks the adjacent Cloud CLI directory even when detection returns only false", async () => {
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), "dbt-cloud-"));
+    try {
+      const python = path.join(bin, "python");
+      fs.writeFileSync(python, "", { mode: 0o755 });
+      const dbt = path.join(bin, "dbt.exe");
+      fs.mkdirSync(dbt);
+      useSettings({ dbtIntegration: "cloud", dbtPythonPathOverride: python });
+      await client(false);
+      expect(messages()).toEqual([
+        expect.stringContaining(`"${dbt}" is a directory`),
+      ]);
+    } finally {
+      fs.rmSync(bin, { recursive: true, force: true });
+    }
+  });
+
+  it("points to a working Fusion binary when a candidate is a directory", async () => {
+    useSettings({ dbtIntegration: "fusion" });
+    (window.createOutputChannel as jest.Mock).mockReturnValueOnce(terminal());
+    const log = new VSCodeDBTTerminal({ sendTelemetryError: jest.fn() } as any);
+    const env = new PythonEnvironment(terminal());
+    const dbt = new DBTClient(env, () => ({
+      detectDBT: async () => {
+        log.error("CommandProcessExecutionError", "Command errored", {
+          code: "EACCES",
+          path: os.tmpdir(),
+        });
+        return false;
+      },
+    }));
+    await dbt.detectDBT();
+    expect(messages()).toEqual([
+      expect.stringContaining(`"${os.tmpdir()}" is a directory`),
+    ]);
+    expect(messages()[0]).toContain("dbt Fusion");
+    expect(messages()[0]).not.toContain("Python");
+  });
+
+  it("explains a dot override as a directory", async () => {
+    useSettings({ dbtPythonPathOverride: "." });
+    await client(false);
+    expect(messages()).toEqual([expect.stringContaining('"." is a directory')]);
+  });
 
   it("reports a missing dbt Fusion, not a missing interpreter, in fusion mode", async () => {
     useSettings({ dbtIntegration: "fusion" });

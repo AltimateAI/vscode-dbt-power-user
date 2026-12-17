@@ -561,6 +561,23 @@ describe("a change of interpreter", () => {
 });
 
 describe("an invalid dbtPythonPathOverride", () => {
+  it("announces an override change even with the Python extension active", async () => {
+    const { env } = makeEnvironment(process.execPath);
+    await env.initialize();
+    const changed = jest.fn();
+    env.onPythonEnvironmentChanged(changed);
+    const calls = (workspace.onDidChangeConfiguration as jest.Mock).mock.calls;
+    const onConfig = calls[calls.length - 1][0] as (event: unknown) => void;
+    setConfig({ dbtPythonPathOverride: root });
+    onConfig({
+      affectsConfiguration: (key: string) =>
+        key === "dbt.dbtPythonPathOverride",
+    });
+    await flush();
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(env.pythonPath).toBe(root);
+  });
+
   it("is reported once, however often the interpreter is read", async () => {
     const selected = venvPython(".venv");
     setConfig({ dbtPythonPathOverride: join(root, "gone", "python") });

@@ -559,6 +559,20 @@ describe("DBTProject Test Suite", () => {
         expect(mockProjectIntegration.initialize).toHaveBeenCalled();
       });
 
+      it("reports a folder's interpreter directory before starting its bridge", async () => {
+        withMode("core");
+        mockPythonEnvironment.getPythonPath.mockReturnValue(os.tmpdir());
+        dbtProject = makeProject();
+        await dbtProject.initialize();
+        expect(mockProjectIntegration.initialize).not.toHaveBeenCalled();
+        expect(
+          mockPythonEnvironment.showInterpreterNotFound,
+        ).toHaveBeenCalledWith(
+          os.tmpdir(),
+          expect.stringContaining("is a directory"),
+        );
+      });
+
       it("doesn't start the integration when dbt.dbtPythonPathOverride names a missing interpreter", async () => {
         withMode("cloud");
         noExtension("/gone/.venv/bin/python");
