@@ -18,7 +18,7 @@ const Insights = (): JSX.Element => {
   const [deferRequest, setDeferRequest] = useState({ id: 0, root: "" });
   useEffect(() => {
     const openSettings = (event: MessageEvent<IncomingMessageProps>) => {
-      if (event.data.command === "openDeferSettings") {
+      if (event.data?.command === "openDeferSettings") {
         setDeferRequest(({ id }) => ({
           id: id + 1,
           root: event.data.args.body as string,
