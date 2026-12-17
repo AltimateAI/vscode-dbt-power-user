@@ -559,13 +559,20 @@ describe("DBTProject Test Suite", () => {
         expect(mockProjectIntegration.initialize).toHaveBeenCalled();
       });
 
-      it.each(["./src", "src"])(
+      it.each<[string, boolean]>([
+        ["./src", true],
+        ["src", true],
+        ["project-python", false],
+      ])(
         "checks %s in the project working directory",
-        async (python) => {
+        async (python, extensionAvailable) => {
           const root = fs.mkdtempSync(path.join(os.tmpdir(), "dbt-project-"));
           try {
-            const candidate = path.join(root, "src");
+            const candidate = path.join(root, python);
             fs.writeFileSync(candidate, "", { mode: 0o755 });
+            if (!extensionAvailable) {
+              noExtension(python);
+            }
             mockPythonEnvironment.getPythonPath.mockReturnValue(python);
             mockPythonEnvironment.getEnvironmentVariables = jest.fn(() => ({
               PATH: ".",

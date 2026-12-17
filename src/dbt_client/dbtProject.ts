@@ -96,7 +96,7 @@ import {
 } from "./event/manifestCacheChangedEvent";
 import { ProjectConfigChangedEvent } from "./event/projectConfigChangedEvent";
 import { RunResultsEvent } from "./event/runResultsEvent";
-import { executableProblem } from "./executable";
+import { executableCandidates, executableProblem } from "./executable";
 import { getDbtIntegrationMode } from "./integrationMode";
 import { isPackageInstall } from "./packageInstallCommand";
 import { isInFolder, PythonEnvironment } from "./pythonEnvironment";
@@ -1187,26 +1187,33 @@ export class DBTProject implements Disposable {
     // activating; the check below reads the interpreter, which is not known
     // until then. `initialize` is idempotent.
     await this.PythonEnvironment.initialize();
+    const python =
+      integrationNeedsPython(dbtIntegrationMode) && this.getPythonPath();
+    const candidates = python
+      ? executableCandidates(
+          python,
+          this.currentEnvironment() ?? process.env,
+          this.projectRoot.fsPath,
+        )
+      : [];
+    const problem = python && executableProblem(candidates);
+    if (python && problem) {
+      void this.PythonEnvironment.showInterpreterNotFound(python, problem);
+      return;
+    }
     // The installation check is prompting for the Python extension; starting
     // the integration now only fails on the missing interpreter.
-    if (awaitingPythonExtension(dbtIntegrationMode, this.PythonEnvironment)) {
+    if (
+      awaitingPythonExtension(
+        dbtIntegrationMode,
+        this.PythonEnvironment,
+        candidates.some(existsSync),
+      )
+    ) {
       this.terminal.debug(
         "DbtProject",
         `Not initializing the ${dbtIntegrationMode} integration of the dbt project at ${this.projectRoot} until the Python extension is installed`,
       );
-      return;
-    }
-    const python =
-      integrationNeedsPython(dbtIntegrationMode) && this.getPythonPath();
-    const problem =
-      python &&
-      executableProblem(
-        python,
-        this.currentEnvironment(),
-        this.projectRoot.fsPath,
-      );
-    if (python && problem) {
-      void this.PythonEnvironment.showInterpreterNotFound(python, problem);
       return;
     }
     try {

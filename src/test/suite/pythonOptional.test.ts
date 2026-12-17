@@ -14,7 +14,10 @@ import {
   DBTClient,
   interpreterExists,
 } from "../../dbt_client";
-import { executableProblem } from "../../dbt_client/executable";
+import {
+  executableCandidates,
+  executableProblem,
+} from "../../dbt_client/executable";
 import { PythonEnvironment } from "../../dbt_client/pythonEnvironment";
 import { StaticRuntimePythonEnvironment } from "../../dbt_client/runtimePythonEnvironmentProvider";
 import { VSCodeDBTTerminal } from "../../dbt_client/vscodeTerminal";
@@ -164,6 +167,22 @@ describe("interpreter commands without the Python extension", () => {
     expect(interpreterExists("py-on-path", { OTHER: bin })).toBe(false);
   });
 
+  if (process.platform !== "win32") {
+    it("searches the launch directory for empty POSIX PATH entries only when PATH is set", () => {
+      const command = "python";
+      const local = path.join(bin, command);
+      const other = path.join(bin, "other");
+      fs.mkdirSync(path.join(other, command), { recursive: true });
+      fs.writeFileSync(local, "", { mode: 0o755 });
+      for (const PATH of ["", `:${other}`, `${other}:`, `${other}::${other}`]) {
+        const candidates = executableCandidates(command, { PATH }, bin);
+        expect(candidates).toContain(local);
+        expect(executableProblem(candidates)).toBeUndefined();
+      }
+      expect(executableCandidates(command, {}, bin)).toEqual([]);
+    });
+  }
+
   it("checks every Windows Path spelling and executable suffix before reporting a directory", () => {
     const platform = process.platform;
     const later = path.join(bin, "later");
@@ -172,6 +191,8 @@ describe("interpreter commands without the Python extension", () => {
     try {
       Object.defineProperty(process, "platform", { value: "win32" });
       const env = { Path: bin, PATH: later, PathExt: ".EXE;.PY" };
+      const explicit = path.join(bin, "python");
+      expect(executableProblem(explicit, env)).toContain("is a directory");
       expect(executableProblem("python", env)).toContain("is a directory");
       fs.writeFileSync(path.join(later, "python.PY"), "", { mode: 0o755 });
       expect(executableProblem("python", env)).toBeUndefined();
@@ -179,6 +200,11 @@ describe("interpreter commands without the Python extension", () => {
       expect(
         executableProblem("python", { PATH: bin, Path: later }),
       ).toBeUndefined();
+      fs.writeFileSync(explicit + ".EXE", "", { mode: 0o755 });
+      expect(executableProblem(explicit, env)).toBeUndefined();
+      expect(executableCandidates("./python", env, bin)).toContain(
+        explicit + ".EXE",
+      );
     } finally {
       Object.defineProperty(process, "platform", { value: platform });
     }
