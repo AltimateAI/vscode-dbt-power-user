@@ -3,6 +3,7 @@ import FeedbackButton from "@modules/commonActionButtons/FeedbackButton";
 import { Container, Stack, Tabs } from "@uicore";
 // import BigQueryCostEstimator from "../bigQuery/CostEstimator";
 import { executeRequestInSync } from "@modules/app/requestExecutor";
+import { IncomingMessageProps } from "@modules/app/types";
 import useTenantInfo from "@modules/app/useTenantInfo";
 import { panelLogger } from "@modules/logger";
 import Notebooks from "@modules/notebooks/Notebooks";
@@ -14,6 +15,17 @@ import classes from "./insights.module.scss";
 
 const Insights = (): JSX.Element => {
   useTenantInfo();
+  const [deferRequest, setDeferRequest] = useState(0);
+  useEffect(() => {
+    const openSettings = (event: MessageEvent<IncomingMessageProps>) => {
+      if (event.data.command === "openDeferSettings") {
+        setDeferRequest((request) => request + 1);
+      }
+    };
+    window.addEventListener("message", openSettings);
+    return () => window.removeEventListener("message", openSettings);
+  }, []);
+
   const [notebooksEnabled, setNotebooksEnabled] = useState(false);
 
   useEffect(() => {
@@ -63,7 +75,7 @@ const Insights = (): JSX.Element => {
             <FeedbackButton url="https://form.jotform.com/251114272082143" />
           </Stack>
         </Stack>
-        <Tabs tabs={tabs} />
+        <Tabs key={deferRequest} tabs={tabs} />
       </Stack>
 
       {/* <Row>

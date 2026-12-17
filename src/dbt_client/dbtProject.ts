@@ -1,4 +1,4 @@
-import { existsSync, statSync, writeFileSync } from "fs";
+import { accessSync, constants, existsSync, statSync, writeFileSync } from "fs";
 
 import {
   Catalog,
@@ -3013,7 +3013,12 @@ export class DBTProject implements Disposable {
 
   private static readonly invalidDeferPaths = new Map<string, string>();
 
+  // Core resolves local paths even when applying a disabled config. Keep
+  // invalid settings available to Insights without passing them to Core.
+  private invalidDeferConfig?: DeferConfig;
+
   private retrieveDeferConfigFromSettings(): DeferConfig | undefined {
+    this.invalidDeferConfig = undefined;
     const relativePath = getProjectRelativePath(this.projectRoot);
     const currentConfig: Record<string, DeferConfig> = workspace
       .getConfiguration("dbt", this.projectRoot)
@@ -3037,24 +3042,34 @@ export class DBTProject implements Disposable {
       ["core", "corecommand", "fusion"].includes(this.dbtIntegrationMode)
     ) {
       const target = resolved && path.resolve(root, resolved);
-      const manifest =
+      const name = target && path.basename(target);
+      const directory =
         target &&
-        (path.basename(target) === MANIFEST_FILE
-          ? target
-          : path.join(target, MANIFEST_FILE));
+        ((pathsIgnoreCase() ? name?.toLowerCase() : name) === MANIFEST_FILE
+          ? path.dirname(target)
+          : target);
+      const manifest = directory && path.join(directory, MANIFEST_FILE);
       try {
         if (manifest && statSync(manifest).isFile()) {
+          accessSync(manifest, constants.R_OK);
           warnings.delete(root);
           return new DeferConfig(
             true,
             config.favorState,
-            path.dirname(manifest),
+            directory,
             ManifestPathType.LOCAL,
           );
         }
       } catch {
         // Missing and inaccessible manifests both disable deferral.
       }
+      this.invalidDeferConfig = new DeferConfig(
+        false,
+        config.favorState,
+        resolved,
+        ManifestPathType.LOCAL,
+        config.dbtCoreIntegrationId,
+      );
       const relative = resolved && !path.isAbsolute(resolved);
       const reason = manifest
         ? `Cannot read ${manifest}${relative ? " (resolved from the project root)" : ""}`
@@ -3072,7 +3087,10 @@ export class DBTProject implements Disposable {
           )
           .then((choice) => {
             if (choice) {
-              commands.executeCommand("dbtPowerUser.openInsights");
+              commands.executeCommand(
+                "dbtPowerUser.openInsights",
+                this.projectRoot,
+              );
             }
           });
       }
@@ -3092,7 +3110,9 @@ export class DBTProject implements Disposable {
     if (!this.dbtProjectIntegration) {
       throw new Error("DBT Project Integration is not initialized.");
     }
-    return this.dbtProjectIntegration.getDeferConfig();
+    return (
+      this.invalidDeferConfig ?? this.dbtProjectIntegration.getDeferConfig()
+    );
   }
 
   private createQueue(queueName: string) {

@@ -3,6 +3,7 @@ import {
   DbtIntegrationClient,
   DBTTerminal,
   DeferConfig,
+  ManifestPathType,
   NotFoundError,
 } from "@altimateai/dbt-integration";
 import { NotebookFileSystemProvider } from "@lib";
@@ -39,6 +40,7 @@ import { ValidationProvider } from "../validation_provider";
 import {
   AltimateWebviewProvider,
   HandleCommandProps,
+  SharedStateEventEmitterProps,
   UpdateConfigProps,
 } from "./altimateWebviewProvider";
 
@@ -151,6 +153,18 @@ export class InsightsPanel extends AltimateWebviewProvider {
     );
   }
 
+  private pendingDeferProject?: string;
+
+  protected async onEvent(event: SharedStateEventEmitterProps) {
+    if (event.command !== "openDeferSettings") {
+      return super.onEvent(event);
+    }
+    this.pendingDeferProject = event.payload.projectRoot as string;
+    if (this.isWebviewReady) {
+      this.sendResponseToWebview({ command: event.command });
+    }
+  }
+
   private getCurrentProject() {
     const currentFilePath = window.activeTextEditor?.document.uri;
     if (!currentFilePath) {
@@ -225,6 +239,9 @@ export class InsightsPanel extends AltimateWebviewProvider {
         });
       }
 
+      const project = this.dbtProjectContainer.findDBTProject(
+        Uri.file(params.projectRoot),
+      );
       if (
         !(
           currentConfig[root].deferToProduction ===
@@ -232,18 +249,29 @@ export class InsightsPanel extends AltimateWebviewProvider {
           currentConfig[root].manifestPathForDeferral ===
             newConfig[root].manifestPathForDeferral &&
           currentConfig[root].favorState === newConfig[root].favorState
-        )
+        ) ||
+        (newConfig[root].deferToProduction &&
+          !project?.getDeferConfig().deferToProduction)
       ) {
-        window.withProgress(
+        await window.withProgress(
           {
             location: ProgressLocation.Notification,
             title: "Applying defer config...",
             cancellable: false,
           },
           async () => {
-            await this.dbtProjectContainer
-              .findDBTProject(Uri.file(params.projectRoot))
-              ?.applyDeferConfig();
+            await project?.applyDeferConfig();
+            const config = project?.getDeferConfig();
+            if (config?.manifestPathType === ManifestPathType.LOCAL) {
+              this._panel?.webview.postMessage({
+                command: "renderDeferConfig",
+                args: {
+                  config,
+                  projectPath: params.projectRoot,
+                  dbtIntegrationMode: getDbtIntegrationMode(),
+                },
+              });
+            }
           },
         );
       }
@@ -743,8 +771,12 @@ export class InsightsPanel extends AltimateWebviewProvider {
         commands.executeCommand("dbtPowerUser.clearAltimateScanResults", {});
         break;
       case "getDeferToProductionConfig":
-        const { projectRoot } = params as { projectRoot?: string };
-        const project = this.getCurrentProject();
+        const projectRoot =
+          (params.projectRoot as string) || this.pendingDeferProject;
+        this.pendingDeferProject = undefined;
+        const project = projectRoot
+          ? this.dbtProjectContainer.findDBTProject(Uri.file(projectRoot))
+          : this.getCurrentProject();
         if (!project) {
           this.sendResponseToWebview({
             command: "response",

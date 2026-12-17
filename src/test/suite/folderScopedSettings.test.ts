@@ -481,26 +481,37 @@ describe("reads in the extension pass the project, file or folder", () => {
       deferToProduction: true,
       manifestPathType: "local",
       manifestPathForDeferral: "production",
+      favorState: true,
+      dbtCoreIntegrationId: 7,
     };
     folderValues[DBT_FOLDER]["dbt.deferConfigPerProject"] = { "": config };
-    const apply = (dbtIntegrationMode = "core") => {
+    const apply = async (dbtIntegrationMode = "core") => {
       const p = project();
       Object.assign(p, {
         dbtIntegrationMode,
         terminal: { warn },
-        dbtProjectIntegration: { applyDeferConfig },
+        dbtProjectIntegration: {
+          applyDeferConfig,
+          getDeferConfig: DeferConfig.createCoreDefaults,
+        },
       });
-      return p.applyDeferConfig();
+      await p.applyDeferConfig();
+      return p;
     };
 
     await apply();
-    await apply();
+    const reloaded = await apply();
+    expect(reloaded.getDeferConfig()).toMatchObject({
+      ...config,
+      deferToProduction: false,
+    });
     expect(show).toHaveBeenCalledTimes(1);
     expect(show.mock.calls[0][0]).toContain(
       path.join(DBT_FOLDER, "production"),
     );
     expect(commands.executeCommand).toHaveBeenCalledWith(
       "dbtPowerUser.openInsights",
+      Uri.file(DBT_FOLDER),
     );
     expect(warn).toHaveBeenCalledTimes(1);
     expect(applyDeferConfig).toHaveBeenLastCalledWith(undefined);
@@ -542,6 +553,51 @@ describe("reads in the extension pass the project, file or folder", () => {
     await apply("corecommand");
     expect(show).toHaveBeenCalledTimes(4);
     expect(show.mock.calls[3][0]).toContain(DBT_FOLDER);
+  });
+
+  it("accepts mixed case on case-insensitive systems and warns once when read access fails", async () => {
+    const dir = path.join(DBT_FOLDER, "state");
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, "manifest.json");
+    fs.writeFileSync(file, "{}");
+    folderValues[DBT_FOLDER]["dbt.deferConfigPerProject"] = {
+      "": {
+        deferToProduction: true,
+        manifestPathType: "local",
+        manifestPathForDeferral: path.join(dir, "Manifest.json"),
+      },
+    };
+    const p = project();
+    const applyDeferConfig = jest.fn();
+    const warn = jest.fn();
+    Object.assign(p, {
+      dbtIntegrationMode: "core",
+      terminal: { warn },
+      dbtProjectIntegration: { applyDeferConfig },
+    });
+    jest
+      .spyOn(
+        jest.requireActual<typeof import("../../utils")>("../../utils"),
+        "pathsIgnoreCase",
+      )
+      .mockReturnValue(true);
+    await p.applyDeferConfig();
+    expect(applyDeferConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        deferToProduction: true,
+        manifestPathForDeferral: dir,
+      }),
+    );
+    const access = jest
+      .spyOn(jest.requireActual<typeof fs>("fs"), "accessSync")
+      .mockImplementation(() => {
+        throw Object.assign(new Error("Permission denied"), { code: "EACCES" });
+      });
+    await p.applyDeferConfig();
+    await p.applyDeferConfig();
+    expect(access).toHaveBeenCalledWith(file, fs.constants.R_OK);
+    expect(applyDeferConfig).toHaveBeenLastCalledWith(undefined);
+    expect(warn).toHaveBeenCalledTimes(1);
   });
 
   it("isQuotedIdentifier uses the project's identifier regex", () => {
@@ -630,6 +686,88 @@ describe("reads in the extension pass the project, file or folder", () => {
     });
   });
 
+  it.each([false, true])(
+    "opens the warned project's settings with an existing editor: %s",
+    async (ready) => {
+      const panel = Object.create(InsightsPanel.prototype);
+      const config = {
+        deferToProduction: false,
+        manifestPathForDeferral: "production",
+      };
+      const postMessage = jest.fn();
+      panel._panel = { webview: { postMessage } };
+      panel.isWebviewReady = ready;
+      panel.dbtTerminal = { debug: jest.fn() };
+      panel.dbtProjectContainer = {
+        findDBTProject: (uri: Uri) => ({
+          projectRoot: uri,
+          getDeferConfig: () => config,
+        }),
+      };
+      windowAny.activeTextEditor = ready
+        ? { document: { uri: Uri.file(DOCS_FOLDER) } }
+        : undefined;
+      await panel.onEvent({
+        command: "openDeferSettings",
+        payload: { projectRoot: DBT_FOLDER },
+      });
+      if (ready) {
+        expect(postMessage).toHaveBeenCalledWith(
+          expect.objectContaining({ command: "openDeferSettings" }),
+        );
+      }
+      for (const projectRoot of ["", DBT_FOLDER, DOCS_FOLDER]) {
+        await panel.handleCommand({
+          command: "getDeferToProductionConfig",
+          projectRoot,
+        });
+        expect(postMessage).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            args: expect.objectContaining({
+              body: expect.objectContaining({
+                projectPath: projectRoot || DBT_FOLDER,
+                config,
+              }),
+            }),
+          }),
+        );
+      }
+    },
+  );
+
+  it("rechecks a saved enabled path when deferral is effectively off", async () => {
+    const saved = {
+      deferToProduction: true,
+      manifestPathType: "local",
+      manifestPathForDeferral: "production",
+    };
+    folderValues[DBT_FOLDER]["dbt.deferConfigPerProject"] = { "": saved };
+    const panel = Object.create(InsightsPanel.prototype);
+    const disabled = { ...saved, deferToProduction: false };
+    const applyDeferConfig = jest.fn();
+    const postMessage = jest.fn();
+    panel._panel = { webview: { postMessage } };
+    panel.dbtTerminal = { debug: jest.fn(), info: jest.fn(), error: jest.fn() };
+    panel.dbtProjectContainer = {
+      findDBTProject: () => ({
+        applyDeferConfig,
+        getDeferConfig: () => disabled,
+      }),
+    };
+    await panel.updateDeferConfig("retry", {
+      projectRoot: DBT_FOLDER,
+      config: [{ key: "deferToProduction", value: true }],
+    });
+    expect(applyDeferConfig).toHaveBeenCalledTimes(1);
+    expect(postMessage).toHaveBeenLastCalledWith({
+      command: "renderDeferConfig",
+      args: expect.objectContaining({
+        config: disabled,
+        projectPath: DBT_FOLDER,
+      }),
+    });
+  });
+
   it("the Insights panel updates the defer config the project's folder holds", async () => {
     folderValues[DBT_FOLDER]["dbt.deferConfigPerProject"] = {
       "": { deferToProduction: false, favorState: true },
@@ -639,7 +777,10 @@ describe("reads in the extension pass the project, file or folder", () => {
     panel.sendResponseToWebview = jest.fn();
     const applyDeferConfig = jest.fn(async () => undefined);
     panel.dbtProjectContainer = {
-      findDBTProject: jest.fn(() => ({ applyDeferConfig })),
+      findDBTProject: jest.fn(() => ({
+        applyDeferConfig,
+        getDeferConfig: DeferConfig.createCoreDefaults,
+      })),
     };
     await panel.updateDeferConfig(undefined, {
       projectRoot: DBT_FOLDER,
