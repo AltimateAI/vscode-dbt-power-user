@@ -24,7 +24,7 @@ export function executableCandidates(
   const isWindows = process.platform === "win32";
   const values = (name: string) =>
     Object.keys(env)
-      .filter((key) => key.toUpperCase() === name)
+      .filter((key) => (isWindows ? key.toUpperCase() === name : key === name))
       .map((key) => env[key] ?? "")
       .join(delimiter);
   const extensions = isWindows
