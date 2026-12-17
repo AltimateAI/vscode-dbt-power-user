@@ -73,7 +73,7 @@ vscodeMockAny.extensions = {
   })),
 };
 
-import { Uri, window, workspace } from "vscode";
+import { commands, Uri, window, workspace } from "vscode";
 import { DBTProject } from "../../dbt_client/dbtProject";
 import { DBTWorkspaceFolder } from "../../dbt_client/dbtWorkspaceFolder";
 import { VSCodeDBTConfiguration } from "../../dbt_client/vscodeConfiguration";
@@ -468,6 +468,80 @@ describe("reads in the extension pass the project, file or folder", () => {
       }
     ).retrieveDeferConfigFromSettings();
     expect(config?.deferToProduction).toBe(true);
+  });
+
+  it("warns once per invalid defer path across project reloads and rechecks the manifest", async () => {
+    const warn = jest.fn();
+    const show = jest.mocked(window.showWarningMessage).mockClear();
+    (window.showWarningMessage as jest.Mock).mockReturnValueOnce(
+      Promise.resolve("Open deferral settings"),
+    );
+    const applyDeferConfig = jest.fn();
+    const config = {
+      deferToProduction: true,
+      manifestPathType: "local",
+      manifestPathForDeferral: "production",
+    };
+    folderValues[DBT_FOLDER]["dbt.deferConfigPerProject"] = { "": config };
+    const apply = (dbtIntegrationMode = "core") => {
+      const p = project();
+      Object.assign(p, {
+        dbtIntegrationMode,
+        terminal: { warn },
+        dbtProjectIntegration: { applyDeferConfig },
+      });
+      return p.applyDeferConfig();
+    };
+
+    await apply();
+    await apply();
+    expect(show).toHaveBeenCalledTimes(1);
+    expect(show.mock.calls[0][0]).toContain(
+      path.join(DBT_FOLDER, "production"),
+    );
+    expect(commands.executeCommand).toHaveBeenCalledWith(
+      "dbtPowerUser.openInsights",
+    );
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(applyDeferConfig).toHaveBeenLastCalledWith(undefined);
+
+    const dir = path.join(DBT_FOLDER, "artifacts");
+    fs.mkdirSync(dir, { recursive: true });
+    config.manifestPathForDeferral = dir;
+    await apply("fusion");
+    expect(show.mock.calls[1][0]).toContain(path.join(dir, "manifest.json"));
+    const file = path.join(dir, "manifest.json");
+    fs.writeFileSync(file, "{}");
+    for (const value of ["artifacts", file]) {
+      config.manifestPathForDeferral = value;
+      await apply();
+      expect(applyDeferConfig).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          deferToProduction: true,
+          manifestPathForDeferral: dir,
+        }),
+      );
+    }
+    expect(show).toHaveBeenCalledTimes(2);
+    fs.unlinkSync(file);
+    await apply();
+    expect(show).toHaveBeenCalledTimes(3);
+
+    config.deferToProduction = false;
+    await apply();
+    config.deferToProduction = true;
+    await apply("cloud");
+    config.manifestPathType = "remote";
+    await apply();
+    expect(show).toHaveBeenCalledTimes(3);
+    expect(warn).toHaveBeenCalledTimes(3);
+
+    config.manifestPathForDeferral = "";
+    config.manifestPathType = "";
+    await apply("corecommand");
+    await apply("corecommand");
+    expect(show).toHaveBeenCalledTimes(4);
+    expect(show.mock.calls[3][0]).toContain(DBT_FOLDER);
   });
 
   it("isQuotedIdentifier uses the project's identifier regex", () => {
