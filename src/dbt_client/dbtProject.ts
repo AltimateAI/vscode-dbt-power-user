@@ -3058,6 +3058,7 @@ export class DBTProject implements Disposable {
             config.favorState,
             directory,
             ManifestPathType.LOCAL,
+            config.dbtCoreIntegrationId,
           );
         }
       } catch {

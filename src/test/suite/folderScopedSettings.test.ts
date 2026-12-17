@@ -530,6 +530,7 @@ describe("reads in the extension pass the project, file or folder", () => {
         expect.objectContaining({
           deferToProduction: true,
           manifestPathForDeferral: dir,
+          dbtCoreIntegrationId: config.dbtCoreIntegrationId,
         }),
       );
     }
