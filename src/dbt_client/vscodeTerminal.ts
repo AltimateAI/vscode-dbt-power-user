@@ -87,7 +87,7 @@ export class VSCodeDBTTerminal implements DBTTerminal {
     const failure = detectionFailure.getStore();
     if (failure && name === "CommandProcessExecutionError" && e) {
       const { code, path } = e as NodeJS.ErrnoException;
-      if (code === "EACCES" || code === "EISDIR" || code === "ENOTDIR") {
+      if (code === "EACCES" || code === "EISDIR") {
         failure.command ??= path;
       }
     }

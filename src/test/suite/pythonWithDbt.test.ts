@@ -363,6 +363,21 @@ describe("another Python with dbt", () => {
       async (level, scope) => {
         override = { [level]: selected };
         const python = await environment();
+        const calls = (workspace.onDidChangeConfiguration as jest.Mock).mock
+          .calls;
+        const listener = calls[calls.length - 1][0] as (event: unknown) => void;
+        mockWorkspace.workspaceFolders = [
+          ...workspace.workspaceFolders!,
+          { uri: Uri.file(join(dir, "sibling")) },
+        ];
+        updateSetting.mockImplementation(async () => {
+          listener({
+            affectsConfiguration: (key: string, uri?: Uri) =>
+              key === "dbt.dbtPythonPathOverride" &&
+              (!uri || level === "workspaceValue" || uri.fsPath === root),
+          });
+          await new Promise((resolve) => setImmediate(resolve));
+        });
         const heard: string[] = [];
         python.onPythonEnvironmentChanged((changed) =>
           heard.push(changed?.fsPath ?? "every folder"),

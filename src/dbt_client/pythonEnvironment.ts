@@ -5,6 +5,7 @@ import { inject } from "inversify";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "path";
 import {
   commands,
+  ConfigurationChangeEvent,
   ConfigurationTarget,
   Disposable,
   Event,
@@ -258,7 +259,7 @@ export class PythonEnvironment {
           this._pythonExtensionAvailable &&
           event.affectsConfiguration("dbt.dbtPythonPathOverride")
         ) {
-          this.interpreterChanged(undefined);
+          this.interpreterChanged(this.overrideChangeFolder(event));
         }
         if (event.affectsConfiguration("terminal.integrated.env")) {
           this.envVarChanges.fire(undefined);
@@ -371,11 +372,10 @@ export class PythonEnvironment {
     interpreterPath: string,
     problem?: string,
   ): Promise<void> {
-    const key = problem ?? interpreterPath;
-    if (this.reportedMissingInterpreters.has(key)) {
+    if (this.reportedMissingInterpreters.has(interpreterPath)) {
       return;
     }
-    this.reportedMissingInterpreters.add(key);
+    this.reportedMissingInterpreters.add(interpreterPath);
     this.interpreterNotFoundShown?.(interpreterPath);
     const held = this.heldNotes?.();
     // An override wins over the Python extension's selection, so only editing
@@ -508,6 +508,9 @@ export class PythonEnvironment {
       const pythonPath = this.pythonPath;
       const envDetails =
         await api.environment.getEnvironmentDetails(pythonPath);
+      if (pythonPath !== this.pythonPath) {
+        return;
+      }
       this._pythonVersion = envDetails?.version?.join(".");
       this.pythonVersionInterpreter = pythonPath;
       this.isPython3 = envDetails?.version?.[0] === "3";
@@ -580,6 +583,15 @@ export class PythonEnvironment {
         });
     }
     await this.initialization;
+  }
+
+  private overrideChangeFolder(
+    event: ConfigurationChangeEvent,
+  ): Uri | undefined {
+    const affected = workspace.workspaceFolders?.filter((folder) =>
+      event.affectsConfiguration("dbt.dbtPythonPathOverride", folder.uri),
+    );
+    return affected?.length === 1 ? affected[0].uri : undefined;
   }
 
   /** A change that arrives while an earlier one is still resolving supersedes
@@ -770,10 +782,6 @@ export class PythonEnvironment {
             ? ConfigurationTarget.Workspace
             : ConfigurationTarget.Global,
       );
-      if (this._pythonExtensionAvailable) {
-        // Only without the Python extension does the setting announce a change.
-        this.interpreterChanged(inFolder ? folder?.uri : undefined);
-      }
       return;
     }
     const environments =
@@ -1240,7 +1248,7 @@ export class PythonEnvironment {
       overrideChanges,
       workspace.onDidChangeConfiguration((event) => {
         if (event.affectsConfiguration("dbt.dbtPythonPathOverride")) {
-          overrideChanges.fire(undefined);
+          overrideChanges.fire(this.overrideChangeFolder(event));
         }
       }),
     );

@@ -81,7 +81,7 @@ describe("PythonEnvironment.pythonVersionOf", () => {
   });
 
   it("answers only for the interpreter the version was read for", async () => {
-    const override = process.execPath;
+    let override = process.execPath;
     const versions: Record<string, string[]> = {
       "/venv/bin/python": ["3", "11", "9"],
       [override]: ["3", "13", "1"],
@@ -119,5 +119,11 @@ describe("PythonEnvironment.pythonVersionOf", () => {
     await env.refreshPythonVersion();
     expect(env.pythonVersionOf(override)).toBe("3.13.1");
     expect(env.pythonVersionOf("/venv/bin/python")).toBeUndefined();
+
+    override = "";
+    const stale = env.refreshPythonVersion();
+    override = process.execPath;
+    await stale;
+    expect(env.pythonVersionOf(override)).toBe("3.13.1");
   });
 });

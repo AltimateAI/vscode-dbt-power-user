@@ -1,10 +1,14 @@
 import { DBTDetection } from "@altimateai/dbt-integration";
 import { existsSync } from "fs";
 import { inject } from "inversify";
-import { delimiter, dirname, isAbsolute, join } from "path";
+import { dirname, isAbsolute, join } from "path";
 import { commands, Disposable, EventEmitter, window } from "vscode";
 import { DBTInstallationVerificationEvent } from "./dbtVersionEvent";
-import { detectionFailure, executableProblem } from "./executable";
+import {
+  detectionFailure,
+  executableCandidates,
+  executableProblem,
+} from "./executable";
 import { getDbtIntegrationMode } from "./integrationMode";
 import {
   fusionButton,
@@ -74,33 +78,7 @@ export function interpreterExists(
   pythonPath: string | undefined,
   env: Record<string, string | undefined> = process.env,
 ): boolean {
-  if (!pythonPath) {
-    return false;
-  }
-  if (/[\\/]/.test(pythonPath)) {
-    return existsSync(pythonPath);
-  }
-  // Windows reads environment names in any case (`Path`, `PATHEXT`), and the
-  // merged environment there can carry a process `Path` next to a `PATH` set
-  // in `terminal.integrated.env`: search every spelling. Elsewhere names are
-  // case-sensitive and only `PATH` is the search path.
-  const isWindows = process.platform === "win32";
-  const values = (name: string) =>
-    Object.keys(env)
-      .filter((key) => (isWindows ? key.toUpperCase() === name : key === name))
-      .map((key) => env[key] ?? "")
-      .join(delimiter);
-  const extensions = isWindows
-    ? ["", ...(values("PATHEXT") || ".EXE;.CMD;.BAT").split(";")]
-    : [""];
-  return values("PATH")
-    .split(delimiter)
-    .filter(Boolean)
-    .some((dir) =>
-      extensions.some((extension) =>
-        existsSync(join(dir, pythonPath + extension)),
-      ),
-    );
+  return !!pythonPath && executableCandidates(pythonPath, env).some(existsSync);
 }
 
 /** Why dbt is reported as not installed, for telemetry. */
@@ -152,6 +130,7 @@ export class DBTClient implements Disposable {
     this._onDBTInstallationVerificationEvent,
   ];
   private shownError = false;
+  private installationCheck = 0;
   constructor(
     @inject(PythonEnvironment)
     private pythonEnvironment: PythonEnvironment,
@@ -191,6 +170,7 @@ export class DBTClient implements Disposable {
   }
 
   private async checkAllInstalled(): Promise<void> {
+    const check = ++this.installationCheck;
     this._onDBTInstallationVerificationEvent.fire({
       inProgress: true,
     });
@@ -200,20 +180,31 @@ export class DBTClient implements Disposable {
     // command then needs one: don't report it until the extension is there.
     const python = this.pythonEnvironment.pythonPath;
     const mode = getDbtIntegrationMode();
-    const problem =
-      integrationNeedsPython(mode) &&
-      executableProblem(python, environmentOf(this.pythonEnvironment));
-    this._pythonInstalled = !problem && this.pythonPathExists();
+    const env = environmentOf(this.pythonEnvironment);
+    const needsPython = integrationNeedsPython(mode);
+    const problem = needsPython && executableProblem(python, env);
+    const pythonInstalled = !problem && interpreterExists(python, env);
     const failure: { command?: string } = {};
-    this._dbtInstalled =
-      problem || this.pythonExtensionMissing()
+    const dbtInstalled =
+      problem ||
+      (needsPython &&
+        !this.pythonEnvironment.pythonExtensionAvailable &&
+        !pythonInstalled)
         ? false
         : await detectionFailure.run(failure, () =>
             this.dbtDetectionFactory().detectDBT(),
           );
+    if (check !== this.installationCheck) {
+      return;
+    }
     // Refresh cached Python version — by this point the Python extension
     // has settled after an interpreter change
     await this.pythonEnvironment.refreshPythonVersion();
+    if (check !== this.installationCheck) {
+      return;
+    }
+    this._pythonInstalled = pythonInstalled;
+    this._dbtInstalled = dbtInstalled;
     this._onDBTInstallationVerificationEvent.fire({
       inProgress: false,
       installed: this._dbtInstalled,
@@ -229,15 +220,14 @@ export class DBTClient implements Disposable {
     let reason = problem;
     if (failure.command) {
       reason =
-        executableProblem(failure.command) ??
+        executableProblem(failure.command, env) ??
         `Execution of "${failure.command}" was denied. Check file permissions and security restrictions.`;
-    } else if (mode === "cloud" && this._pythonInstalled) {
-      // A directory can look like a missing command on Windows. Check the
-      // same adjacent candidate as dbt-integration's getDBTPath.
-      const cli = ["dbt", "dbt.exe"]
-        .map((name) => join(dirname(python), name))
-        .find(existsSync);
-      reason = cli && executableProblem(cli);
+    } else if (mode === "cloud" && pythonInstalled && isAbsolute(python)) {
+      // A directory can look like a missing command on Windows.
+      reason = executableProblem(
+        ["dbt", "dbt.exe"].map((name) => join(dirname(python), name)),
+        env,
+      );
     }
     if (!reason) {
       this.showErrorIfDbtOrPythonNotInstalled();
@@ -450,12 +440,5 @@ export class DBTClient implements Disposable {
 
   getPythonEnvironment() {
     return this.pythonEnvironment;
-  }
-
-  private pythonPathExists() {
-    return interpreterExists(
-      this.pythonEnvironment.pythonPath,
-      environmentOf(this.pythonEnvironment),
-    );
   }
 }

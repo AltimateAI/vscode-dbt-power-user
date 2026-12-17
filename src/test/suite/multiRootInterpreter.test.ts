@@ -289,6 +289,29 @@ describe("multi-root workspace: interpreter per folder", () => {
       return { ...workspaceSetup, heard, settled };
     }
 
+    it.each([true, false])(
+      "scopes an override edit to its folder (Python extension: %s)",
+      async (pythonExtension) => {
+        multiRootWorkspace({ pythonExtension });
+        const { python, provider } = await started();
+        const heard = jest.fn();
+        provider.onEnvironmentChanged(heard);
+        const calls = (workspace.onDidChangeConfiguration as jest.Mock).mock
+          .calls;
+        const listener = calls[calls.length - 1][0] as (event: unknown) => void;
+        listener({
+          affectsConfiguration: (key: string, scope?: Uri) =>
+            key === "dbt.dbtPythonPathOverride" &&
+            (!scope || scope === folderB.uri),
+        });
+        await (python as any).interpreterChangeResolved;
+        expect(heard).toHaveBeenCalledTimes(1);
+        expect(heard).toHaveBeenCalledWith(expect.anything(), {
+          workspaceFolder: folderB.uri.fsPath,
+        });
+      },
+    );
+
     it("for one folder concerns only that folder's projects", async () => {
       const { fireChange, heard, settled } = await changes();
 

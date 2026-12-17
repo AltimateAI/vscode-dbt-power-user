@@ -80,6 +80,19 @@ describe("PythonEnvironment.showInterpreterNotFound", () => {
     expect(env.interpreterNotFoundShown).toHaveBeenCalledWith(MISSING);
   });
 
+  it("deduplicates by interpreter regardless of the problem text", async () => {
+    const env = makeEnvironment();
+    await env.showInterpreterNotFound(MISSING, "Execution denied.");
+    await env.showInterpreterNotFound(MISSING);
+    await env.showInterpreterNotFound("/other/python", "Execution denied.");
+    expect(window.showErrorMessage).toHaveBeenCalledTimes(2);
+    expect(window.showErrorMessage).toHaveBeenLastCalledWith(
+      expect.stringContaining("Execution denied."),
+      "Select Python interpreter",
+      "Detect from terminal",
+    );
+  });
+
   it("offers to detect the interpreter from the terminal", async () => {
     (window.showErrorMessage as jest.Mock).mockReturnValueOnce(
       Promise.resolve("Detect from terminal"),
