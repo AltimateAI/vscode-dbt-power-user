@@ -11,11 +11,14 @@ import {
   it,
   jest,
 } from "@jest/globals";
-import { EventEmitter, Uri, workspace } from "vscode";
+import { EventEmitter, TextDocument, Uri, workspace } from "vscode";
 
 import { SqlPreviewContentProvider } from "../../content_provider/sqlPreviewContentProvider";
 import { DBTProject } from "../../dbt_client/dbtProject";
-import type { DBTProjectContainer } from "../../dbt_client/dbtProjectContainer";
+import type {
+  DBTProjectContainer,
+  ProjectRegisteredUnregisteredEvent,
+} from "../../dbt_client/dbtProjectContainer";
 import type { ManifestCacheChangedEvent } from "../../dbt_client/event/manifestCacheChangedEvent";
 import type { TelemetryService } from "../../telemetry";
 
@@ -467,6 +470,7 @@ describe("the preview provider, when the manifest changes", () => {
 
   const asUri = (file: string) =>
     ({
+      scheme: "query-preview",
       fsPath: file,
       toString: () => `query-preview:${file}`,
       with: () => ({ toString: () => `file:${file}` }),
@@ -512,7 +516,9 @@ describe("the preview provider, when the manifest changes", () => {
   };
 
   const createProvider = () => {
+    const registration = new EventEmitter<ProjectRegisteredUnregisteredEvent>();
     const project = {
+      projectRoot: Uri.file(projectRoot),
       refreshProjectConfig: async () => {
         if (holdStarts) {
           await new Promise<void>((resolve) => {
@@ -538,6 +544,7 @@ describe("the preview provider, when the manifest changes", () => {
     };
     const container = {
       onManifestChanged: manifestChanged.event,
+      onProjectRegisteredUnregistered: registration.event,
       findDBTProject: () => project,
     } as unknown as DBTProjectContainer;
     const telemetry = {
@@ -547,7 +554,7 @@ describe("the preview provider, when the manifest changes", () => {
     const provider = new SqlPreviewContentProvider(container, telemetry);
     const refreshed: string[] = [];
     provider.onDidChange((uri) => refreshed.push(uri.toString()));
-    return { provider, refreshed };
+    return { provider, refreshed, registration, container, project };
   };
 
   beforeEach(() => {
@@ -560,6 +567,60 @@ describe("the preview provider, when the manifest changes", () => {
     holdStarts = false;
     openDocuments.length = 0;
   });
+
+  it("explains when no loaded project contains the file", async () => {
+    const { provider, container } = createProvider();
+    container.findDBTProject = () => undefined;
+    const content = await provider.provideTextDocumentContent(
+      asUri(previewFile),
+    );
+    expect(content).toContain("No dbt project is loaded for this file");
+    provider.dispose();
+  });
+
+  it.each(["discovering", "initializing", "opening preview"])(
+    "refreshes an open buffer preview when its project registers (%s)",
+    async (stage) => {
+      const opened = new EventEmitter<TextDocument>();
+      jest
+        .mocked(workspace.onDidOpenTextDocument)
+        .mockImplementationOnce(opened.event);
+      const { provider, refreshed, registration, container, project } =
+        createProvider();
+      const uri = asUri(previewFile);
+      const lookup = container.findDBTProject;
+      if (stage !== "initializing") {
+        container.findDBTProject = () => undefined;
+      }
+      await provider.provideTextDocumentContent(uri);
+      if (stage !== "opening preview") {
+        openDocuments.push({ uri, getText: () => "", isDirty: false });
+      }
+      container.findDBTProject = lookup;
+      const event = {
+        root: project.projectRoot,
+        name: PROJECT_NAME,
+        registered: true,
+      };
+      registration.fire({ ...event, registered: false });
+      registration.fire({
+        ...event,
+        root: Uri.file(path.dirname(projectRoot)),
+      });
+      expect(refreshed).toEqual([]);
+      registration.fire(event);
+      if (stage === "opening preview") {
+        expect(refreshed).toEqual([]);
+        opened.fire({ uri } as TextDocument);
+        opened.fire({ uri } as TextDocument);
+      }
+      expect(refreshed).toEqual([uri.toString()]);
+      expect(await provider.provideTextDocumentContent(uri)).toBe(
+        "compiled from the buffer",
+      );
+      provider.dispose();
+    },
+  );
 
   it("re-requests a preview the node can now answer, once", async () => {
     const { provider, refreshed } = createProvider();

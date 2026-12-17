@@ -64,6 +64,41 @@ export class SqlPreviewContentProvider
       }),
     );
 
+    // VS Code ignores changes between requesting the initial content and
+    // opening the document. Deliver a registration in that gap on open.
+    const refreshOnOpen = new Set<string>();
+    this.subscriptions.push(
+      workspace.onDidOpenTextDocument(({ uri }) => {
+        if (refreshOnOpen.delete(uri.toString())) {
+          this._onDidChange.fire(uri);
+        }
+      }),
+      this.dbtProjectContainer.onProjectRegisteredUnregistered(
+        ({ registered, root }) => {
+          if (!registered) {
+            return;
+          }
+          const matches = (uri: Uri) =>
+            this.dbtProjectContainer.findDBTProject(Uri.file(uri.fsPath))
+              ?.projectRoot === root;
+          const opening = new Map(this.compilationDocs);
+          for (const { uri } of workspace.textDocuments) {
+            if (uri.scheme === SqlPreviewContentProvider.SCHEME) {
+              opening.delete(uri.toString());
+              if (matches(uri)) {
+                this._onDidChange.fire(uri);
+              }
+            }
+          }
+          for (const [key, uri] of opening) {
+            if (matches(uri)) {
+              refreshOnOpen.add(key);
+            }
+          }
+        },
+      ),
+    );
+
     // A preview that fell back to the editor text because the manifest had not
     // caught up with the file is out of date as soon as it has: the node is
     // available now and carries the identity the editor text cannot. Nothing
@@ -229,7 +264,7 @@ export class SqlPreviewContentProvider
       const project = this.dbtProjectContainer.findDBTProject(Uri.file(fsPath));
       if (project === undefined) {
         this.telemetry.sendTelemetryError("sqlPreviewNotLoadingError");
-        return "Still loading dbt project, please try again later...";
+        return "No dbt project is loaded for this file.\nhttps://docs.myaltimate.com/troubleshooting/";
       }
       this.telemetry.sendTelemetryEvent("requestCompilation");
       await project.refreshProjectConfig();
