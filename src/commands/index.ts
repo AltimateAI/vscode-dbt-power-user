@@ -705,7 +705,13 @@ export class VSCodeCommands implements Disposable {
         const activeFolder = window.activeTextEditor
           ? workspace.getWorkspaceFolder(window.activeTextEditor.document.uri)
           : undefined;
-        return this.pythonEnvironment.printEnvVars(activeFolder);
+        return this.pythonEnvironment
+          .printEnvVars(activeFolder)
+          .catch((err) => {
+            window.showErrorMessage(
+              extendErrorWithSupportLinks((err as Error).message),
+            );
+          });
       }),
       commands.registerCommand(
         "dbtPowerUser.detectPythonFromTerminal",
