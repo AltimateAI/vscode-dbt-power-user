@@ -12,10 +12,8 @@ import {
   jest,
 } from "@jest/globals";
 import {
-  Disposable,
   EventEmitter,
   TextDocument,
-  TextDocumentContentProvider,
   TextEditor,
   Uri,
   window,
@@ -564,8 +562,7 @@ describe("the preview provider, when the manifest changes", () => {
       sendTelemetryEvent: () => undefined,
       sendTelemetryError: () => undefined,
     } as unknown as TelemetryService;
-    const provider: Required<TextDocumentContentProvider> & Disposable =
-      new SqlPreviewContentProvider(container, telemetry);
+    const provider = new SqlPreviewContentProvider(container, telemetry);
     const refreshed: string[] = [];
     provider.onDidChange((uri) => refreshed.push(uri.toString()));
     return { provider, refreshed, registration, container, project };
