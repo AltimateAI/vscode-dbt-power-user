@@ -72,24 +72,18 @@ const DeferToProduction = ({
   const onMesssage = useCallback(
     (event: MessageEvent<IncomingMessageProps>) => {
       const { command, args } = event.data;
-      switch (command) {
-        case "renderDeferConfig":
-          if (args.projectPath !== selectedRoot.current) {
-            return;
-          }
-          updateDeferState(
-            args as {
-              config: DeferToProductionProps;
-              projectPath: string;
-              dbtIntegrationMode: DbtIntegrationMode;
-            },
-          );
-          break;
-        default:
-          break;
+      if (command !== "renderDeferConfig") {
+        return;
+      }
+      const payload = (args.body ?? args) as Parameters<
+        typeof updateDeferState
+      >[0];
+      const followEditor = args.body && !initialRoot;
+      if (followEditor || payload.projectPath === selectedRoot.current) {
+        updateDeferState(payload);
       }
     },
-    [],
+    [initialRoot],
   );
 
   useEffect(() => {
