@@ -284,6 +284,8 @@ export const ViewColumn = {};
 export const Disposable = Object.assign(jest.fn(), { from: jest.fn() });
 export const Event = jest.fn();
 
+export class CancellationError extends Error {}
+
 export const CancellationTokenSource = jest.fn().mockImplementation(() => ({
   token: {
     onCancellationRequested: jest.fn(),

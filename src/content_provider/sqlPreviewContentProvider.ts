@@ -1,5 +1,6 @@
 import { readFileSync, statSync } from "fs";
 import {
+  CancellationError,
   CancellationToken,
   Disposable,
   Event,
@@ -176,7 +177,7 @@ export class SqlPreviewContentProvider
     token: CancellationToken,
   ): string | Thenable<string> {
     if (token.isCancellationRequested) {
-      return "";
+      throw new CancellationError();
     }
     const uriString = uri.toString();
     // Track this preview document for change detection
@@ -302,7 +303,7 @@ export class SqlPreviewContentProvider
       this.telemetry.sendTelemetryEvent("requestCompilation");
       await project.refreshProjectConfig();
       if (token.isCancellationRequested) {
-        return "";
+        throw new CancellationError();
       }
       // A file the manifest already describes compiles as the node it actually
       // is, so identity-dependent Jinja resolves. Anything else still compiles
@@ -325,6 +326,9 @@ export class SqlPreviewContentProvider
       }
       return await project.compileQueryForPreview(query, modelName, useNode);
     } catch (error: any) {
+      if (error instanceof CancellationError) {
+        throw error;
+      }
       const errorMessage = (error as Error).message;
       window.showErrorMessage(`Error while compiling: ${errorMessage}`);
       return errorMessage;

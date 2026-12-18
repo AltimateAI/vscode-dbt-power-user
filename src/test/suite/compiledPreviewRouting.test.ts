@@ -12,6 +12,7 @@ import {
   jest,
 } from "@jest/globals";
 import {
+  CancellationError,
   EventEmitter,
   TextDocument,
   TextEditor,
@@ -716,9 +717,12 @@ describe("the preview provider, when the manifest changes", () => {
     request.isCancellationRequested = true;
     cancelled.fire();
     heldStarts[0]();
-    expect(await opening).toBe("");
+    await expect(opening).rejects.toThrow(CancellationError);
     holdStarts = false;
-    expect(await provider.provideTextDocumentContent(uri, request)).toBe("");
+    expect(() => provider.provideTextDocumentContent(uri, request)).toThrow(
+      CancellationError,
+    );
+    expect(window.showErrorMessage).not.toHaveBeenCalled();
     canUseNode = true;
     manifestChanged.fire({});
     expect(refreshed).toEqual([]);
