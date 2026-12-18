@@ -3,6 +3,7 @@ import FeedbackButton from "@modules/commonActionButtons/FeedbackButton";
 import { Container, Stack, Tabs } from "@uicore";
 // import BigQueryCostEstimator from "../bigQuery/CostEstimator";
 import { executeRequestInSync } from "@modules/app/requestExecutor";
+import { IncomingMessageProps } from "@modules/app/types";
 import useTenantInfo from "@modules/app/useTenantInfo";
 import { panelLogger } from "@modules/logger";
 import Notebooks from "@modules/notebooks/Notebooks";
@@ -14,6 +15,20 @@ import classes from "./insights.module.scss";
 
 const Insights = (): JSX.Element => {
   useTenantInfo();
+  const [deferRequest, setDeferRequest] = useState({ id: 0, root: "" });
+  useEffect(() => {
+    const openSettings = (event: MessageEvent<IncomingMessageProps>) => {
+      if (event.data?.command === "openDeferSettings") {
+        const root = event.data.args.body as string;
+        setDeferRequest((request) =>
+          root || request.root ? { id: request.id + 1, root } : request,
+        );
+      }
+    };
+    window.addEventListener("message", openSettings);
+    return () => window.removeEventListener("message", openSettings);
+  }, []);
+
   const [notebooksEnabled, setNotebooksEnabled] = useState(false);
 
   useEffect(() => {
@@ -29,7 +44,7 @@ const Insights = (): JSX.Element => {
     const list = [
       {
         label: "Defer to prod",
-        component: <DeferToProduction />,
+        component: <DeferToProduction initialRoot={deferRequest.root} />,
       },
       {
         label: "Project Governance",
@@ -48,7 +63,7 @@ const Insights = (): JSX.Element => {
         component: <Notebooks />,
       },
     ];
-  }, [notebooksEnabled]);
+  }, [notebooksEnabled, deferRequest.root]);
 
   return (
     <Container className={classes.insightsContainer}>
@@ -63,7 +78,7 @@ const Insights = (): JSX.Element => {
             <FeedbackButton url="https://form.jotform.com/251114272082143" />
           </Stack>
         </Stack>
-        <Tabs tabs={tabs} />
+        <Tabs key={deferRequest.id} tabs={tabs} />
       </Stack>
 
       {/* <Row>

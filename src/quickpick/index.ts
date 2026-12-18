@@ -20,9 +20,16 @@ export class DbtPowerUserActionsCenter implements Disposable {
     commands.registerCommand("dbtPowerUser.puQuickPick", async () => {
       await this.puLaunchQuickPick.openActions();
     });
-    commands.registerCommand("dbtPowerUser.openInsights", async () => {
-      await commands.executeCommand("dbtPowerUser.Insights.focus");
-    });
+    commands.registerCommand(
+      "dbtPowerUser.openInsights",
+      async (projectRoot?: Uri) => {
+        this.emitterService.fire({
+          command: "openDeferSettings",
+          payload: { projectRoot: projectRoot?.fsPath ?? "" },
+        });
+        await commands.executeCommand("dbtPowerUser.Insights.focus");
+      },
+    );
     commands.registerCommand(
       "dbtPowerUser.openOnboarding",
       // `source` tells telemetry how Get Started was opened.
