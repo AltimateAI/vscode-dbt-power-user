@@ -465,6 +465,10 @@ describe("hasUnsavedEdits, as the preview provider derives it", () => {
  * is another manifest change.
  */
 describe("the preview provider, when the manifest changes", () => {
+  const token = {
+    isCancellationRequested: false,
+    onCancellationRequested: () => ({ dispose: jest.fn() }),
+  };
   const manifestChanged = new EventEmitter<ManifestCacheChangedEvent>();
   let canUseNode: boolean;
   let nodeCompileFails: boolean;
@@ -580,6 +584,7 @@ describe("the preview provider, when the manifest changes", () => {
     container.findDBTProject = () => undefined;
     const content = await provider.provideTextDocumentContent(
       asUri(previewFile),
+      token,
     );
     expect(content).toContain("No dbt project is loaded for this file");
     provider.dispose();
@@ -599,7 +604,7 @@ describe("the preview provider, when the manifest changes", () => {
       if (stage !== "initializing") {
         container.findDBTProject = () => undefined;
       }
-      await provider.provideTextDocumentContent(uri);
+      await provider.provideTextDocumentContent(uri, token);
       if (stage !== "opening preview") {
         openDocuments.push({ uri, getText: () => "", isDirty: false });
       }
@@ -622,7 +627,7 @@ describe("the preview provider, when the manifest changes", () => {
         opened.fire({ uri } as TextDocument);
       }
       expect(refreshed).toEqual([uri.toString()]);
-      expect(await provider.provideTextDocumentContent(uri)).toBe(
+      expect(await provider.provideTextDocumentContent(uri, token)).toBe(
         "compiled from the buffer",
       );
       provider.dispose();
@@ -646,7 +651,7 @@ describe("the preview provider, when the manifest changes", () => {
       registered: true,
     };
 
-    await provider.provideTextDocumentContent(uri);
+    await provider.provideTextDocumentContent(uri, token);
     visible.fire([]);
     registration.fire(event);
     expect(refreshed).toEqual([]);
@@ -654,7 +659,7 @@ describe("the preview provider, when the manifest changes", () => {
     opened.fire({ uri } as TextDocument);
     expect(refreshed).toEqual([uri.toString()]);
 
-    await provider.provideTextDocumentContent(uri);
+    await provider.provideTextDocumentContent(uri, token);
     openDocuments.pop();
     visible.fire([]);
     canUseNode = true;
@@ -665,9 +670,80 @@ describe("the preview provider, when the manifest changes", () => {
     provider.dispose();
   });
 
+  it("drops a cancelled opening and its queued registration refresh", async () => {
+    const opened = new EventEmitter<TextDocument>();
+    jest
+      .mocked(workspace.onDidOpenTextDocument)
+      .mockImplementationOnce(opened.event);
+    const cancelled = new EventEmitter<void>();
+    const { provider, refreshed, registration, project } = createProvider();
+    const uri = asUri(previewFile);
+    holdCompiles = true;
+    const request = {
+      isCancellationRequested: false,
+      onCancellationRequested: cancelled.event,
+    };
+    const compiling = provider.provideTextDocumentContent(uri, request);
+    await untilHeld(heldCompiles, 1);
+    registration.fire({
+      root: project.projectRoot,
+      name: PROJECT_NAME,
+      registered: true,
+    });
+    request.isCancellationRequested = true;
+    cancelled.fire();
+    heldCompiles[0].finish();
+    await compiling;
+
+    canUseNode = true;
+    manifestChanged.fire({});
+    opened.fire({ uri } as TextDocument);
+    expect(refreshed).toEqual([]);
+    provider.dispose();
+  });
+
+  it("does not start compiling a preview cancelled during project setup", async () => {
+    const cancelled = new EventEmitter<void>();
+    const request = {
+      isCancellationRequested: false,
+      onCancellationRequested: cancelled.event,
+    };
+    const { provider, refreshed } = createProvider();
+    const uri = asUri(previewFile);
+    holdStarts = true;
+    const opening = provider.provideTextDocumentContent(uri, request);
+    await untilHeld(heldStarts, 1);
+    request.isCancellationRequested = true;
+    cancelled.fire();
+    heldStarts[0]();
+    expect(await opening).toBe("");
+    holdStarts = false;
+    expect(await provider.provideTextDocumentContent(uri, request)).toBe("");
+    canUseNode = true;
+    manifestChanged.fire({});
+    expect(refreshed).toEqual([]);
+    provider.dispose();
+  });
+
+  it("ignores late cancellation of a superseded opening", async () => {
+    const cancelled = new EventEmitter<void>();
+    const { provider, refreshed } = createProvider();
+    const uri = asUri(previewFile);
+    await provider.provideTextDocumentContent(uri, {
+      isCancellationRequested: false,
+      onCancellationRequested: cancelled.event,
+    });
+    await provider.provideTextDocumentContent(uri, token);
+    cancelled.fire();
+    canUseNode = true;
+    manifestChanged.fire({});
+    expect(refreshed).toEqual([uri.toString()]);
+    provider.dispose();
+  });
+
   it("re-requests a preview the node can now answer, once", async () => {
     const { provider, refreshed } = createProvider();
-    await provider.provideTextDocumentContent(asUri(previewFile));
+    await provider.provideTextDocumentContent(asUri(previewFile), token);
 
     canUseNode = true;
     manifestChanged.fire({});
@@ -678,7 +754,7 @@ describe("the preview provider, when the manifest changes", () => {
 
   it("re-requests it again after the next save", async () => {
     const { provider, refreshed } = createProvider();
-    await provider.provideTextDocumentContent(asUri(previewFile));
+    await provider.provideTextDocumentContent(asUri(previewFile), token);
 
     canUseNode = true;
     manifestChanged.fire({});
@@ -691,7 +767,7 @@ describe("the preview provider, when the manifest changes", () => {
   it("leaves a preview already built from the node alone", async () => {
     canUseNode = true;
     const { provider, refreshed } = createProvider();
-    await provider.provideTextDocumentContent(asUri(previewFile));
+    await provider.provideTextDocumentContent(asUri(previewFile), token);
 
     manifestChanged.fire({});
 
@@ -700,7 +776,7 @@ describe("the preview provider, when the manifest changes", () => {
 
   it("leaves a preview the node still cannot answer alone", async () => {
     const { provider, refreshed } = createProvider();
-    await provider.provideTextDocumentContent(asUri(previewFile));
+    await provider.provideTextDocumentContent(asUri(previewFile), token);
 
     manifestChanged.fire({});
 
@@ -715,11 +791,11 @@ describe("the preview provider, when the manifest changes", () => {
     canUseNode = true;
     nodeCompileFails = true;
     const { provider, refreshed } = createProvider();
-    await provider.provideTextDocumentContent(asUri(previewFile));
+    await provider.provideTextDocumentContent(asUri(previewFile), token);
 
     for (let manifestWrite = 0; manifestWrite < 4; manifestWrite++) {
       manifestChanged.fire({});
-      await provider.provideTextDocumentContent(asUri(previewFile));
+      await provider.provideTextDocumentContent(asUri(previewFile), token);
     }
 
     expect(refreshed).toEqual([]);
@@ -735,12 +811,16 @@ describe("the preview provider, when the manifest changes", () => {
     const { provider, refreshed } = createProvider();
     const forEditorText = provider.provideTextDocumentContent(
       asUri(previewFile),
+      token,
     );
     await untilHeld(heldCompiles, 1);
 
     canUseNode = true;
     manifestChanged.fire({});
-    const forTheNode = provider.provideTextDocumentContent(asUri(previewFile));
+    const forTheNode = provider.provideTextDocumentContent(
+      asUri(previewFile),
+      token,
+    );
     await untilHeld(heldCompiles, 2);
 
     heldCompiles[0].finish();
@@ -764,12 +844,14 @@ describe("the preview provider, when the manifest changes", () => {
     const { provider, refreshed } = createProvider();
     const forFirstVersion = provider.provideTextDocumentContent(
       asUri(previewFile),
+      token,
     );
     await untilHeld(heldStarts, 1);
 
     saveNow();
     const forSecondVersion = provider.provideTextDocumentContent(
       asUri(previewFile),
+      token,
     );
     await untilHeld(heldStarts, 2);
 
@@ -792,7 +874,7 @@ describe("the preview provider, when the manifest changes", () => {
     openTheFile();
     rmSync(previewFile);
     const { provider, refreshed } = createProvider();
-    await provider.provideTextDocumentContent(asUri(previewFile));
+    await provider.provideTextDocumentContent(asUri(previewFile), token);
 
     writeFileSync(previewFile, SQL);
     saveNow();
@@ -810,7 +892,10 @@ describe("the preview provider, when the manifest changes", () => {
     canUseNode = true;
     holdCompiles = true;
     const { provider, refreshed } = createProvider();
-    const compiling = provider.provideTextDocumentContent(asUri(previewFile));
+    const compiling = provider.provideTextDocumentContent(
+      asUri(previewFile),
+      token,
+    );
     await untilHeld(heldCompiles, 1);
     saveNow();
     heldCompiles[0].finish();

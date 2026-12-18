@@ -1,5 +1,6 @@
 import { readFileSync, statSync } from "fs";
 import {
+  CancellationToken,
   Disposable,
   Event,
   EventEmitter,
@@ -24,7 +25,8 @@ export class SqlPreviewContentProvider
 
   private _onDidChange = new EventEmitter<Uri>();
   private compilationDocs = new Map<string, Uri>();
-  private openingPreviews = new Set<string>();
+  private openingPreviews = new Map<string, Disposable>();
+  private refreshOnOpen = new Set<string>();
   private subscriptions: Disposable[] = [];
   private debounceTimers: Map<string, NodeJS.Timeout> = new Map();
   /**
@@ -69,12 +71,12 @@ export class SqlPreviewContentProvider
 
     // VS Code ignores changes between requesting the initial content and
     // opening the document. Deliver a registration in that gap on open.
-    const refreshOnOpen = new Set<string>();
     this.subscriptions.push(
       workspace.onDidOpenTextDocument(({ uri }) => {
         const key = uri.toString();
+        this.openingPreviews.get(key)?.dispose();
         this.openingPreviews.delete(key);
-        if (refreshOnOpen.delete(key)) {
+        if (this.refreshOnOpen.delete(key)) {
           this._onDidChange.fire(uri);
         }
       }),
@@ -97,7 +99,7 @@ export class SqlPreviewContentProvider
           }
           for (const [key, uri] of opening) {
             if (matches(uri)) {
-              refreshOnOpen.add(key);
+              this.refreshOnOpen.add(key);
             }
           }
         },
@@ -135,20 +137,26 @@ export class SqlPreviewContentProvider
             !this.openingPreviews.has(uriString) &&
             !visiblePreviewUris.has(uriString)
           ) {
-            this.compilationDocs.delete(uriString);
-            this.requested.delete(uriString);
-            const timer = this.debounceTimers.get(uriString);
-            if (timer) {
-              clearTimeout(timer);
-              this.debounceTimers.delete(uriString);
-            }
+            this.removePreview(uriString);
           }
         }
       }),
     );
   }
 
+  private removePreview(key: string): void {
+    this.refreshOnOpen.delete(key);
+    this.compilationDocs.delete(key);
+    this.requested.delete(key);
+    clearTimeout(this.debounceTimers.get(key));
+    this.debounceTimers.delete(key);
+  }
+
   dispose(): void {
+    for (const opening of this.openingPreviews.values()) {
+      opening.dispose();
+    }
+    this.openingPreviews.clear();
     this._onDidChange.dispose();
     for (const subscription of this.subscriptions) {
       subscription.dispose();
@@ -163,14 +171,26 @@ export class SqlPreviewContentProvider
     return this._onDidChange.event;
   }
 
-  provideTextDocumentContent(uri: Uri): string | Thenable<string> {
+  provideTextDocumentContent(
+    uri: Uri,
+    token: CancellationToken,
+  ): string | Thenable<string> {
+    if (token.isCancellationRequested) {
+      return "";
+    }
     const uriString = uri.toString();
     // Track this preview document for change detection
     this.compilationDocs.set(uriString, uri);
     if (
       !workspace.textDocuments.some((doc) => doc.uri.toString() === uriString)
     ) {
-      this.openingPreviews.add(uriString);
+      this.openingPreviews.get(uriString)?.dispose();
+      const cancellation = token.onCancellationRequested(() => {
+        cancellation.dispose();
+        this.openingPreviews.delete(uriString);
+        this.removePreview(uriString);
+      });
+      this.openingPreviews.set(uriString, cancellation);
     }
     return window.withProgress(
       {
@@ -178,7 +198,7 @@ export class SqlPreviewContentProvider
         title: "Compiling dbt model...",
         cancellable: false,
       },
-      async () => await this.requestCompilation(uri),
+      async () => await this.requestCompilation(uri, token),
     );
   }
 
@@ -262,7 +282,7 @@ export class SqlPreviewContentProvider
     );
   }
 
-  private async requestCompilation(uri: Uri) {
+  private async requestCompilation(uri: Uri, token: CancellationToken) {
     const uriString = uri.toString();
     try {
       const fsPath = uri.fsPath;
@@ -281,6 +301,9 @@ export class SqlPreviewContentProvider
       }
       this.telemetry.sendTelemetryEvent("requestCompilation");
       await project.refreshProjectConfig();
+      if (token.isCancellationRequested) {
+        return "";
+      }
       // A file the manifest already describes compiles as the node it actually
       // is, so identity-dependent Jinja resolves. Anything else still compiles
       // as written — see `previewCanUseNode`.
