@@ -4697,7 +4697,8 @@ describe("dbtNotInstalledShown", () => {
     expect(counted()).toHaveLength(1);
 
     // Another interpreter, then another reason for it, then the first again.
-    pythonEnvironment.pythonPath = __filename;
+    pythonEnvironment.pythonPath = path.join(RECORD_ROOT, "another-python");
+    writeFileSync(pythonEnvironment.pythonPath, "", { mode: 0o755 });
     changed();
     await settle();
     pythonEnvironment.isPython3 = false;

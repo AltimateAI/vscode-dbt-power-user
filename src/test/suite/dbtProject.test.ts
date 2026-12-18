@@ -437,7 +437,7 @@ describe("DBTProject Test Suite", () => {
       expect(mockProjectIntegration.initialize).toHaveBeenCalled();
     });
 
-    function makeProject() {
+    function makeProject(root = "/test/project") {
       return new DBTProject(
         mockPythonEnvironment,
         dbtProjectLogFactory as any,
@@ -451,7 +451,7 @@ describe("DBTProject Test Suite", () => {
         mockValidationProvider,
         mockAltimateAuthService,
         mockRunHistoryService,
-        vscode.Uri.file("/test/project"),
+        vscode.Uri.file(root),
         {},
         mockManifestChangedEmitter,
       );
@@ -557,6 +557,58 @@ describe("DBTProject Test Suite", () => {
         await dbtProject.initialize();
 
         expect(mockProjectIntegration.initialize).toHaveBeenCalled();
+      });
+
+      it.each<[string, boolean]>([
+        ["./src", true],
+        ["src", true],
+        ["project-python", false],
+      ])(
+        "checks %s in the project working directory",
+        async (python, extensionAvailable) => {
+          const root = fs.mkdtempSync(path.join(os.tmpdir(), "dbt-project-"));
+          try {
+            const candidate = path.join(root, python);
+            fs.writeFileSync(candidate, "", { mode: 0o755 });
+            if (!extensionAvailable) {
+              noExtension(python);
+            }
+            mockPythonEnvironment.getPythonPath.mockReturnValue(python);
+            mockPythonEnvironment.getEnvironmentVariables = jest.fn(() => ({
+              PATH: ".",
+            }));
+            dbtProject = makeProject(root);
+            await dbtProject.initialize();
+            expect(mockProjectIntegration.initialize).toHaveBeenCalledTimes(1);
+
+            fs.unlinkSync(candidate);
+            fs.mkdirSync(candidate);
+            await dbtProject.initialize();
+            expect(mockProjectIntegration.initialize).toHaveBeenCalledTimes(1);
+            expect(
+              mockPythonEnvironment.showInterpreterNotFound,
+            ).toHaveBeenCalledWith(
+              python,
+              expect.stringContaining(`"${candidate}" is a directory`),
+            );
+          } finally {
+            fs.rmSync(root, { recursive: true, force: true });
+          }
+        },
+      );
+
+      it("reports a folder's interpreter directory before starting its bridge", async () => {
+        withMode("core");
+        mockPythonEnvironment.getPythonPath.mockReturnValue(os.tmpdir());
+        dbtProject = makeProject();
+        await dbtProject.initialize();
+        expect(mockProjectIntegration.initialize).not.toHaveBeenCalled();
+        expect(
+          mockPythonEnvironment.showInterpreterNotFound,
+        ).toHaveBeenCalledWith(
+          os.tmpdir(),
+          expect.stringContaining("is a directory"),
+        );
       });
 
       it("doesn't start the integration when dbt.dbtPythonPathOverride names a missing interpreter", async () => {
