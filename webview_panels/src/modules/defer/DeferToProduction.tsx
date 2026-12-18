@@ -48,12 +48,12 @@ const DeferToProduction = ({
     },
     setDeferState,
   ] = useState<DeferToProductionProps>(DefaultDeferState);
-  const [fetchingProjectIntegrations, setFetchingProjectIntegrations] =
-    useState(false);
+  const [fetchingRoot, setFetchingRoot] = useState<string>();
   const [dbtProjects, setDbtProjects] = useState<DbtProject[]>([]);
   const selectedRoot = useRef(initialRoot);
   const loadRequestId = useRef(0);
   const [dbtProjectRoot, setDbtProjectRoot] = useState("");
+  const fetchingProjectIntegrations = fetchingRoot === dbtProjectRoot;
   const [dbtIntegrationMode, setDbtIntegrationMode] = useState(
     DbtIntegrationMode.CORE,
   );
@@ -94,9 +94,25 @@ const DeferToProduction = ({
       if (followEditor || payload.projectPath === selectedRoot.current) {
         loadRequestId.current++;
         updateDeferState(payload);
+        if (
+          payload.config &&
+          payload.projectPath === dbtProjectRoot &&
+          !(payload.config.projectIntegrations ?? projectIntegrations)
+            ?.length &&
+          !fetchingProjectIntegrations
+        ) {
+          handleRemoteManifestIntegration(payload.config).catch((err) =>
+            panelLogger.error("Error fetching project integrations", err),
+          );
+        }
       }
     },
-    [initialRoot],
+    [
+      initialRoot,
+      dbtProjectRoot,
+      projectIntegrations,
+      fetchingProjectIntegrations,
+    ],
   );
 
   useEffect(() => {
@@ -110,7 +126,7 @@ const DeferToProduction = ({
     config: DeferToProductionProps,
   ) => {
     if (config.manifestPathType === ManifestPathType.REMOTE) {
-      await setProjectIntegrations();
+      await setProjectIntegrations(false, true);
     }
   };
 
@@ -191,13 +207,29 @@ const DeferToProduction = ({
     }
   };
 
-  const setProjectIntegrations = async (clearCache?: boolean) => {
-    setFetchingProjectIntegrations(true);
+  const setProjectIntegrations = async (
+    clearCache?: boolean,
+    onlyIfMissing = false,
+  ) => {
+    const root = selectedRoot.current;
+    setFetchingRoot(root);
     const response = await executeRequestInSync("fetchProjectIntegrations", {
       clearCache,
-    });
-    if (Array.isArray(response)) {
-      setDeferState((prevState) => ({
+    }).finally(() =>
+      setFetchingRoot((current) => (current === root ? undefined : current)),
+    );
+    if (!Array.isArray(response) || root !== selectedRoot.current) {
+      return;
+    }
+    setDeferState((prevState) => {
+      if (
+        onlyIfMissing &&
+        (prevState.manifestPathType !== ManifestPathType.REMOTE ||
+          prevState.projectIntegrations?.length)
+      ) {
+        return prevState;
+      }
+      return {
         ...prevState,
         projectIntegrations: response.map(
           (item: { name: string; id: number }) => ({
@@ -206,9 +238,8 @@ const DeferToProduction = ({
           }),
         ),
         manifestPathType: ManifestPathType.REMOTE,
-      }));
-    }
-    setFetchingProjectIntegrations(false);
+      };
+    });
   };
 
   const handleProjectSelect = (selectedOption: {
