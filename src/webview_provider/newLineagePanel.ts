@@ -224,6 +224,10 @@ export class NewLineagePanel
   // The last render had no graph, and the error behind it, so the panel only
   // renders again when that error changes.
   private noGraphShown = false;
+  // Projects whose missing manifest was already logged, so an editor switch
+  // does not repeat the same "No event found" log and telemetry event until
+  // the project's manifest state changes.
+  private noManifestReportedProjects: Set<string> | undefined;
   private renderedBlocking: string | undefined;
   private rebuildInProgress = false;
   // One lineageStateShown per card kind (and packages variant), and one setup
@@ -1998,13 +2002,24 @@ export class NewLineagePanel
     // them.
     const aiEnabled = this.validationProvider.isAuthenticated();
     const event = this.queryManifestService.getEventByCurrentProject();
+    const projectKey =
+      this.queryManifestService.getProject()?.projectRoot?.fsPath ??
+      event?.currentDocument?.uri?.fsPath ??
+      "";
     if (!event?.event) {
-      this.dbtTerminal.info("Lineage:getStartingNode", "No event found");
+      if (!this.noManifestReportedProjects) {
+        this.noManifestReportedProjects = new Set();
+      }
+      if (!this.noManifestReportedProjects.has(projectKey)) {
+        this.noManifestReportedProjects.add(projectKey);
+        this.dbtTerminal.info("Lineage:getStartingNode", "No event found");
+      }
       return {
         aiEnabled,
         ...this.getNoGraphState(),
       };
     }
+    this.noManifestReportedProjects?.delete(projectKey);
     const { nodeMetaMap, functionMetaMap } = event.event;
     const editor = window.activeTextEditor;
     const tableName = this.getFilename();
