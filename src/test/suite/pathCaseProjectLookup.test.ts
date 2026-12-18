@@ -209,6 +209,7 @@ describe("the compiled preview of a model in a folder whose name has a %", () =>
       const lookedUp: string[] = [];
       const dbtProjectContainer = {
         onManifestChanged: () => ({ dispose: () => undefined }),
+        onProjectRegisteredUnregistered: () => ({ dispose: () => undefined }),
         findDBTProject: (u: { fsPath: string }) => {
           lookedUp.push(u.fsPath);
           return {
@@ -229,7 +230,10 @@ describe("the compiled preview of a model in a folder whose name has a %", () =>
         with: () => ({ toString: () => `file:${encodeURI(file)}` }),
       } as any;
 
-      const content = await provider.provideTextDocumentContent(previewUri);
+      const content = await provider.provideTextDocumentContent(previewUri, {
+        isCancellationRequested: false,
+        onCancellationRequested: () => ({ dispose: jest.fn() }),
+      });
 
       expect(content).toBe("compiled");
       expect(lookedUp).toEqual([file]);
