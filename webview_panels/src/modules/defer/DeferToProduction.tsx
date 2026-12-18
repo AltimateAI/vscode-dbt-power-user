@@ -52,6 +52,7 @@ const DeferToProduction = ({
     useState(false);
   const [dbtProjects, setDbtProjects] = useState<DbtProject[]>([]);
   const selectedRoot = useRef(initialRoot);
+  const loadRequestId = useRef(0);
   const [dbtProjectRoot, setDbtProjectRoot] = useState("");
   const [dbtIntegrationMode, setDbtIntegrationMode] = useState(
     DbtIntegrationMode.CORE,
@@ -80,6 +81,7 @@ const DeferToProduction = ({
       >[0];
       const followEditor = args.body && !initialRoot;
       if (followEditor || payload.projectPath === selectedRoot.current) {
+        loadRequestId.current++;
         updateDeferState(payload);
       }
     },
@@ -116,6 +118,7 @@ const DeferToProduction = ({
   };
 
   const loadDeferConfig = async () => {
+    const requestId = ++loadRequestId.current;
     const response = (await executeRequestInSync("getDeferToProductionConfig", {
       projectRoot: dbtProjectRoot || initialRoot,
     })) as {
@@ -123,7 +126,7 @@ const DeferToProduction = ({
       projectPath: string;
       dbtIntegrationMode: DbtIntegrationMode;
     };
-    if (selectedRoot.current && response.projectPath !== selectedRoot.current) {
+    if (requestId !== loadRequestId.current) {
       return;
     }
     updateDeferState(response);
@@ -201,6 +204,7 @@ const DeferToProduction = ({
     label: string;
     value: string;
   }) => {
+    loadRequestId.current++;
     selectedRoot.current = selectedOption.value;
     setDbtProjectRoot(selectedOption.value);
     setDeferState(DefaultDeferState);

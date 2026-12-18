@@ -3045,9 +3045,10 @@ export class DBTProject implements Disposable {
       const name = target && path.basename(target);
       let manifest = target;
       try {
+        const normalizedName = pathsIgnoreCase() ? name?.toLowerCase() : name;
         const directory =
           target &&
-          (pathsIgnoreCase() ? name?.toLowerCase() : name) === MANIFEST_FILE &&
+          normalizedName === MANIFEST_FILE &&
           !statSync(target, { throwIfNoEntry: false })?.isDirectory()
             ? path.dirname(target)
             : target;
