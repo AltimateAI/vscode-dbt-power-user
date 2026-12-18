@@ -168,6 +168,20 @@ describe("interpreter commands without the Python extension", () => {
   });
 
   if (process.platform !== "win32") {
+    it("preserves symlink traversal in absolute and relative PATH entries", () => {
+      const target = path.join(bin, "target");
+      fs.mkdirSync(path.join(target, "sub"), { recursive: true });
+      fs.symlinkSync(path.join(target, "sub"), path.join(bin, "link"));
+      fs.mkdirSync(path.join(bin, "python"));
+      fs.writeFileSync(path.join(target, "python"), "", { mode: 0o755 });
+
+      for (const PATH of [`${bin}/link/..`, "link/.."]) {
+        const candidates = executableCandidates("python", { PATH }, bin);
+        expect(candidates).toEqual([`${bin}/link/../python`]);
+        expect(executableProblem(candidates)).toBeUndefined();
+      }
+    });
+
     it("searches the launch directory for empty POSIX PATH entries only when PATH is set", () => {
       const command = "python";
       const local = path.join(bin, command);
@@ -183,6 +197,26 @@ describe("interpreter commands without the Python extension", () => {
     });
   }
 
+  it("searches the Windows launch directory before PATH", () => {
+    const platform = process.platform;
+    const cwd = path.join(bin, "project");
+    fs.mkdirSync(cwd);
+    fs.mkdirSync(path.join(bin, "python"));
+    try {
+      Object.defineProperty(process, "platform", { value: "win32" });
+      const candidates = executableCandidates("python", { PATH: bin }, cwd);
+      expect(executableProblem(candidates)).toContain("is a directory");
+      const local = path.join(cwd, "python.EXE");
+      fs.writeFileSync(local, "", { mode: 0o755 });
+      expect(executableProblem(candidates)).toBeUndefined();
+      expect(candidates.indexOf(local)).toBeLessThan(
+        candidates.indexOf(path.join(bin, "python")),
+      );
+    } finally {
+      Object.defineProperty(process, "platform", { value: platform });
+    }
+  });
+
   it("checks every Windows Path spelling and executable suffix before reporting a directory", () => {
     const platform = process.platform;
     const later = path.join(bin, "later");
@@ -190,12 +224,17 @@ describe("interpreter commands without the Python extension", () => {
     fs.mkdirSync(path.join(bin, "python"));
     try {
       Object.defineProperty(process, "platform", { value: "win32" });
-      const env = { Path: bin, PATH: later, PathExt: ".EXE;.PY" };
+      const env = { Path: bin, PATH: later, PathExt: ".PY" };
       const explicit = path.join(bin, "python");
       expect(executableProblem(explicit, env)).toContain("is a directory");
       expect(executableProblem("python", env)).toContain("is a directory");
       fs.writeFileSync(path.join(later, "python.PY"), "", { mode: 0o755 });
+      fs.writeFileSync(explicit + ".PY", "", { mode: 0o755 });
+      expect(executableProblem("python", env)).toContain("is a directory");
+      expect(executableProblem(explicit, env)).toContain("is a directory");
+      fs.writeFileSync(path.join(later, "python.COM"), "", { mode: 0o755 });
       expect(executableProblem("python", env)).toBeUndefined();
+      fs.unlinkSync(path.join(later, "python.COM"));
       fs.writeFileSync(path.join(later, "python.EXE"), "", { mode: 0o755 });
       expect(
         executableProblem("python", { PATH: bin, Path: later }),
