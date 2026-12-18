@@ -182,6 +182,9 @@ const isSameFile = (left: string, right: string) => {
 export type ProjectErrorPhase = "startup" | "recheck";
 
 export class DBTProject implements Disposable {
+  /** Time past the debounce for the source watcher to report a write the
+   * extension made (see `parseUnlessWatcherReports`). */
+  static readonly OWN_WRITE_GRACE_MS = 3000;
   private _manifestCacheEvent?: ManifestCacheProjectAddedEvent;
   /**
    * When the manifest currently in `_manifestCacheEvent` started being built.
@@ -217,6 +220,13 @@ export class DBTProject implements Disposable {
   };
   // The check recheckAfter scheduled and has not run yet: what first asked
   // for it and how many requests it covers.
+  /** A file the extension wrote, waiting for the source watcher to report a
+   * change (see `parseUnlessWatcherReports`). */
+  private ownWrite?: {
+    heard: boolean;
+    subscription: Disposable;
+    timer: NodeJS.Timeout;
+  };
   private pendingRecheck?: {
     trigger: RecheckTrigger;
     requests: number;
@@ -1225,6 +1235,52 @@ export class DBTProject implements Disposable {
 
   async rebuildManifest(): Promise<void> {
     this.dbtProjectIntegration.rebuildManifest();
+  }
+
+  /** Whether a manifest has been parsed for the project. */
+  hasParsedManifest(): boolean {
+    return this._manifestCacheEvent !== undefined;
+  }
+
+  /** How long the source watcher waits after a change before it reports it. */
+  getDebounceForRebuildManifest(): number {
+    return this.dbtProjectIntegration.getDebounceForRebuildManifest();
+  }
+
+  /**
+   * The extension wrote one of the project's files: rebuild the manifest,
+   * unless the source watcher reports a change within its debounce plus
+   * `OWN_WRITE_GRACE_MS`, which means it rebuilds on its own. Without file
+   * change events (a folder mounted into a container from the Windows drive)
+   * this is what makes the write show; with them the project parses once.
+   * Another write while one waits restarts the wait.
+   */
+  parseUnlessWatcherReports(): void {
+    if (this.ownWrite === undefined) {
+      const ownWrite = {
+        heard: false,
+        subscription: this.onSourceFileChanged(() => {
+          ownWrite.heard = true;
+        }),
+        timer: undefined as unknown as NodeJS.Timeout,
+      };
+      this.ownWrite = ownWrite;
+    }
+    const ownWrite = this.ownWrite;
+    clearTimeout(ownWrite.timer);
+    ownWrite.heard = false;
+    ownWrite.timer = setTimeout(() => {
+      this.ownWrite = undefined;
+      ownWrite.subscription.dispose();
+      if (ownWrite.heard) {
+        return;
+      }
+      this.terminal.debug(
+        "DBTProject",
+        `No file change reported for the write in ${this.projectRoot.fsPath}; rebuilding the manifest`,
+      );
+      void this.rebuildManifest();
+    }, this.getDebounceForRebuildManifest() + DBTProject.OWN_WRITE_GRACE_MS);
   }
 
   /** Re-parse now: restart dbt's Python process so it sees the current
@@ -2497,6 +2553,11 @@ export class DBTProject implements Disposable {
   }
 
   async dispose() {
+    if (this.ownWrite) {
+      clearTimeout(this.ownWrite.timer);
+      this.ownWrite.subscription.dispose();
+      this.ownWrite = undefined;
+    }
     if (this.pendingRecheck) {
       clearTimeout(this.pendingRecheck.timer);
       this.pendingRecheck = undefined;

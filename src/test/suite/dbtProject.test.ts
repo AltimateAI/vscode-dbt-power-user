@@ -1482,6 +1482,88 @@ describe("DBTProject Test Suite", () => {
     });
   });
 
+  describe("a write the extension makes (documentation editor)", () => {
+    const DEBOUNCE_MS = 2000;
+    const WAIT_MS = DEBOUNCE_MS + DBTProject.OWN_WRITE_GRACE_MS;
+    // The source watcher reports a change, as dbt-integration does.
+    const reportChange = () =>
+      mockProjectIntegration.emit(
+        DBTProjectIntegrationAdapterEvents.SOURCE_FILE_CHANGED,
+      );
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+      mockProjectIntegration.getDebounceForRebuildManifest = jest
+        .fn()
+        .mockReturnValue(DEBOUNCE_MS);
+      dbtProject = new DBTProject(
+        mockPythonEnvironment,
+        dbtProjectLogFactory as any,
+        mockCommandFactory,
+        mockTerminal,
+        mockSharedStateService,
+        mockTelemetry,
+        mockExecutionInfrastructure,
+        jest.fn().mockReturnValue(mockProjectIntegration) as any,
+        mockAltimate,
+        mockValidationProvider,
+        mockAltimateAuthService,
+        mockRunHistoryService,
+        vscode.Uri.file("/test/project"),
+        {},
+        mockManifestChangedEmitter,
+      );
+      mockProjectIntegration.rebuildManifest.mockClear();
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it("rebuilds the manifest when the watcher reports no change", () => {
+      dbtProject.parseUnlessWatcherReports();
+      jest.advanceTimersByTime(WAIT_MS - 1);
+      expect(mockProjectIntegration.rebuildManifest).not.toHaveBeenCalled();
+      jest.advanceTimersByTime(1);
+      expect(mockProjectIntegration.rebuildManifest).toHaveBeenCalledTimes(1);
+    });
+
+    it("leaves the rebuild to the watcher when it reports the change", () => {
+      dbtProject.parseUnlessWatcherReports();
+      jest.advanceTimersByTime(DEBOUNCE_MS);
+      reportChange();
+      jest.advanceTimersByTime(WAIT_MS);
+      expect(mockProjectIntegration.rebuildManifest).not.toHaveBeenCalled();
+    });
+
+    it("waits again from a second write, and rebuilds once", () => {
+      dbtProject.parseUnlessWatcherReports();
+      jest.advanceTimersByTime(WAIT_MS - 1000);
+      dbtProject.parseUnlessWatcherReports();
+      jest.advanceTimersByTime(WAIT_MS - 1);
+      expect(mockProjectIntegration.rebuildManifest).not.toHaveBeenCalled();
+      jest.advanceTimersByTime(1);
+      expect(mockProjectIntegration.rebuildManifest).toHaveBeenCalledTimes(1);
+      jest.advanceTimersByTime(WAIT_MS);
+      expect(mockProjectIntegration.rebuildManifest).toHaveBeenCalledTimes(1);
+    });
+
+    it("doesn't take a change reported before the second write for it", () => {
+      dbtProject.parseUnlessWatcherReports();
+      reportChange();
+      dbtProject.parseUnlessWatcherReports();
+      jest.advanceTimersByTime(WAIT_MS);
+      expect(mockProjectIntegration.rebuildManifest).toHaveBeenCalledTimes(1);
+    });
+
+    it("does nothing once the project is disposed", async () => {
+      dbtProject.parseUnlessWatcherReports();
+      await dbtProject.dispose();
+      jest.advanceTimersByTime(WAIT_MS);
+      expect(mockProjectIntegration.rebuildManifest).not.toHaveBeenCalled();
+    });
+  });
+
   describe("Disposal", () => {
     it("should dispose all resources properly", async () => {
       const projectUri = vscode.Uri.file("/test/project");

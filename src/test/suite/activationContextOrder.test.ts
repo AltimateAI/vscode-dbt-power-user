@@ -61,6 +61,7 @@ describe("activate hands the context to the project container before its first a
       stub(),
       stub(),
       stub(),
+      stub(),
     );
     const context = { subscriptions: [] } as never;
 
@@ -128,7 +129,7 @@ describe("activate listens for dbt.dbtIntegration before the held-switch notice"
       dispose: jest.fn(),
     };
     const args: unknown[] = [container];
-    for (let i = 1; i < 22; i++) {
+    for (let i = 1; i < 23; i++) {
       args.push(stub());
     }
     args[11] = telemetry;
@@ -198,7 +199,7 @@ describe("activate records dbt Core working from a dbt Core mode window", () => 
       dispose: jest.fn(),
     };
     const args: unknown[] = [container];
-    for (let i = 1; i < 22; i++) {
+    for (let i = 1; i < 23; i++) {
       args.push(stub());
     }
     args[11] = {
