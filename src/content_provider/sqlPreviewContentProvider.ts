@@ -22,6 +22,7 @@ export class SqlPreviewContentProvider
 
   private _onDidChange = new EventEmitter<Uri>();
   private compilationDocs = new Map<string, Uri>();
+  private openingPreviews = new Set<string>();
   private subscriptions: Disposable[] = [];
   private debounceTimers: Map<string, NodeJS.Timeout> = new Map();
   /**
@@ -69,7 +70,9 @@ export class SqlPreviewContentProvider
     const refreshOnOpen = new Set<string>();
     this.subscriptions.push(
       workspace.onDidOpenTextDocument(({ uri }) => {
-        if (refreshOnOpen.delete(uri.toString())) {
+        const key = uri.toString();
+        this.openingPreviews.delete(key);
+        if (refreshOnOpen.delete(key)) {
           this._onDidChange.fire(uri);
         }
       }),
@@ -126,7 +129,10 @@ export class SqlPreviewContentProvider
 
         // Remove documents that are no longer visible
         for (const [uriString] of this.compilationDocs.entries()) {
-          if (!visiblePreviewUris.has(uriString)) {
+          if (
+            !this.openingPreviews.has(uriString) &&
+            !visiblePreviewUris.has(uriString)
+          ) {
             this.compilationDocs.delete(uriString);
             this.requested.delete(uriString);
             const timer = this.debounceTimers.get(uriString);
@@ -159,6 +165,11 @@ export class SqlPreviewContentProvider
     const uriString = uri.toString();
     // Track this preview document for change detection
     this.compilationDocs.set(uriString, uri);
+    if (
+      !workspace.textDocuments.some((doc) => doc.uri.toString() === uriString)
+    ) {
+      this.openingPreviews.add(uriString);
+    }
     return window.withProgress(
       {
         location: ProgressLocation.Notification,

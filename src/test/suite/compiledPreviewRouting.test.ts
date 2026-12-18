@@ -11,7 +11,14 @@ import {
   it,
   jest,
 } from "@jest/globals";
-import { EventEmitter, TextDocument, Uri, workspace } from "vscode";
+import {
+  EventEmitter,
+  TextDocument,
+  TextEditor,
+  Uri,
+  window,
+  workspace,
+} from "vscode";
 
 import { SqlPreviewContentProvider } from "../../content_provider/sqlPreviewContentProvider";
 import { DBTProject } from "../../dbt_client/dbtProject";
@@ -621,6 +628,42 @@ describe("the preview provider, when the manifest changes", () => {
       provider.dispose();
     },
   );
+
+  it("keeps an opening preview across visibility changes but drops a closed one", async () => {
+    const opened = new EventEmitter<TextDocument>();
+    const visible = new EventEmitter<readonly TextEditor[]>();
+    jest
+      .mocked(workspace.onDidOpenTextDocument)
+      .mockImplementationOnce(opened.event);
+    jest
+      .mocked(window.onDidChangeVisibleTextEditors)
+      .mockImplementationOnce(visible.event);
+    const { provider, refreshed, registration, project } = createProvider();
+    const uri = asUri(previewFile);
+    const event = {
+      root: project.projectRoot,
+      name: PROJECT_NAME,
+      registered: true,
+    };
+
+    await provider.provideTextDocumentContent(uri);
+    visible.fire([]);
+    registration.fire(event);
+    expect(refreshed).toEqual([]);
+    openDocuments.push({ uri, getText: () => "", isDirty: false });
+    opened.fire({ uri } as TextDocument);
+    expect(refreshed).toEqual([uri.toString()]);
+
+    await provider.provideTextDocumentContent(uri);
+    openDocuments.pop();
+    visible.fire([]);
+    canUseNode = true;
+    manifestChanged.fire({});
+    registration.fire(event);
+    opened.fire({ uri } as TextDocument);
+    expect(refreshed).toHaveLength(1);
+    provider.dispose();
+  });
 
   it("re-requests a preview the node can now answer, once", async () => {
     const { provider, refreshed } = createProvider();
