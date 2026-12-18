@@ -217,37 +217,46 @@ describe("interpreter commands without the Python extension", () => {
     }
   });
 
-  it("checks every Windows Path spelling and executable suffix before reporting a directory", () => {
-    const platform = process.platform;
-    const later = path.join(bin, "later");
-    fs.mkdirSync(later);
-    fs.mkdirSync(path.join(bin, "python"));
-    try {
-      Object.defineProperty(process, "platform", { value: "win32" });
-      const env = { Path: bin, PATH: later, PathExt: ".PY" };
-      const explicit = path.join(bin, "python");
-      expect(executableProblem(explicit, env)).toContain("is a directory");
-      expect(executableProblem("python", env)).toContain("is a directory");
-      fs.writeFileSync(path.join(later, "python.PY"), "", { mode: 0o755 });
-      fs.writeFileSync(explicit + ".PY", "", { mode: 0o755 });
-      expect(executableProblem("python", env)).toContain("is a directory");
-      expect(executableProblem(explicit, env)).toContain("is a directory");
-      fs.writeFileSync(path.join(later, "python.COM"), "", { mode: 0o755 });
-      expect(executableProblem("python", env)).toBeUndefined();
-      fs.unlinkSync(path.join(later, "python.COM"));
-      fs.writeFileSync(path.join(later, "python.EXE"), "", { mode: 0o755 });
-      expect(
-        executableProblem("python", { PATH: bin, Path: later }),
-      ).toBeUndefined();
-      fs.writeFileSync(explicit + ".EXE", "", { mode: 0o755 });
-      expect(executableProblem(explicit, env)).toBeUndefined();
-      expect(executableCandidates("./python", env, bin)).toContain(
-        explicit + ".EXE",
-      );
-    } finally {
-      Object.defineProperty(process, "platform", { value: platform });
-    }
-  });
+  it.each(["python", "python.custom"])(
+    "checks every Windows Path spelling and native suffix for %s",
+    (command) => {
+      const platform = process.platform;
+      const later = path.join(bin, "later");
+      fs.mkdirSync(later);
+      fs.mkdirSync(path.join(bin, command));
+      try {
+        Object.defineProperty(process, "platform", { value: "win32" });
+        const env = { Path: bin, PATH: later, PathExt: ".PY" };
+        const explicit = path.join(bin, command);
+        expect(executableProblem(explicit, env)).toContain("is a directory");
+        expect(executableProblem(command, env)).toContain("is a directory");
+        fs.writeFileSync(path.join(later, command + ".PY"), "", {
+          mode: 0o755,
+        });
+        fs.writeFileSync(explicit + ".PY", "", { mode: 0o755 });
+        expect(executableProblem(command, env)).toContain("is a directory");
+        expect(executableProblem(explicit, env)).toContain("is a directory");
+        fs.writeFileSync(path.join(later, command + ".COM"), "", {
+          mode: 0o755,
+        });
+        expect(executableProblem(command, env)).toBeUndefined();
+        fs.unlinkSync(path.join(later, command + ".COM"));
+        fs.writeFileSync(path.join(later, command + ".EXE"), "", {
+          mode: 0o755,
+        });
+        expect(
+          executableProblem(command, { PATH: bin, Path: later }),
+        ).toBeUndefined();
+        fs.writeFileSync(explicit + ".EXE", "", { mode: 0o755 });
+        expect(executableProblem(explicit, env)).toBeUndefined();
+        expect(executableCandidates("./" + command, env, bin)).toContain(
+          explicit + ".EXE",
+        );
+      } finally {
+        Object.defineProperty(process, "platform", { value: platform });
+      }
+    },
+  );
 
   it("doesn't hold core mode for a dbt.dbtPythonPathOverride command found on PATH", async () => {
     useSettings({ dbtPythonPathOverride: "py-on-path" });
@@ -535,9 +544,14 @@ describe("DBTClient without the Python extension", () => {
     }
   });
 
-  it.each(["detection", "version refresh"])(
-    "discards a check superseded during %s",
-    async (stage) => {
+  it.each([
+    ["detection", "latest"],
+    ["version refresh", "latest"],
+    ["detection", "superseded"],
+    ["version refresh", "superseded"],
+  ])(
+    "discards a check superseded during %s when the %s check finishes first",
+    async (stage, finishesFirst) => {
       useSettings({ dbtPythonPathOverride: process.execPath });
       const env = new PythonEnvironment(terminal());
       let release!: () => void;
@@ -560,8 +574,26 @@ describe("DBTClient without the Python extension", () => {
       const first = dbt.detectDBT();
       await new Promise((resolve) => setImmediate(resolve));
       useSettings({ dbtPythonPathOverride: "." });
-      await dbt.detectDBT();
-      release();
+      if (finishesFirst === "superseded") {
+        let finish!: () => void;
+        jest.spyOn(env, "refreshPythonVersion").mockReturnValueOnce(
+          new Promise<void>((resolve) => {
+            finish = resolve;
+          }),
+        );
+        const resumed = jest.fn();
+        void first.then(resumed);
+        const latest = dbt.detectDBT();
+        await new Promise((resolve) => setImmediate(resolve));
+        release();
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(resumed).not.toHaveBeenCalled();
+        finish();
+        await latest;
+      } else {
+        await dbt.detectDBT();
+        release();
+      }
       await first;
       expect(dbt.dbtInstalled).toBe(false);
       expect(dbt.pythonInstalled).toBe(false);

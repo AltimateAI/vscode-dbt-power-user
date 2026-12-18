@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "async_hooks";
 import { accessSync, constants, statSync } from "fs";
-import { delimiter, extname, isAbsolute, join } from "path";
+import { delimiter, isAbsolute, join } from "path";
 
 // dbt-integration reports the original spawn error to the terminal but returns
 // only a boolean. Keep it local to this detection: a later Fusion candidate
@@ -35,8 +35,7 @@ export function executableCandidates(
       .map((key) => env[key] ?? "")
       .join(delimiter);
   // The bridge spawns without a shell, so PATHEXT does not apply.
-  const extensions =
-    isWindows && !extname(command) ? ["", ".COM", ".EXE"] : [""];
+  const extensions = isWindows ? ["", ".COM", ".EXE"] : [""];
   if (command === "." || command === "..") {
     return [fromCwd(command)];
   }

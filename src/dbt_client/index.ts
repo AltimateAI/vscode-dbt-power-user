@@ -136,6 +136,7 @@ export class DBTClient implements Disposable {
   ];
   private shownError = false;
   private installationCheck = 0;
+  private latestInstallationCheck?: Promise<void>;
   constructor(
     @inject(PythonEnvironment)
     private pythonEnvironment: PythonEnvironment,
@@ -174,8 +175,14 @@ export class DBTClient implements Disposable {
     await this.checkAllInstalled();
   }
 
-  private async checkAllInstalled(): Promise<void> {
-    const check = ++this.installationCheck;
+  private checkAllInstalled(): Promise<void> {
+    this.latestInstallationCheck = this.verifyInstallation(
+      ++this.installationCheck,
+    );
+    return this.latestInstallationCheck;
+  }
+
+  private async verifyInstallation(check: number): Promise<void> {
     this._onDBTInstallationVerificationEvent.fire({
       inProgress: true,
     });
@@ -198,13 +205,13 @@ export class DBTClient implements Disposable {
             this.dbtDetectionFactory().detectDBT(),
           );
     if (check !== this.installationCheck) {
-      return;
+      return this.latestInstallationCheck;
     }
     // Refresh cached Python version — by this point the Python extension
     // has settled after an interpreter change
     await this.pythonEnvironment.refreshPythonVersion();
     if (check !== this.installationCheck) {
-      return;
+      return this.latestInstallationCheck;
     }
     this._pythonInstalled = pythonInstalled;
     this._dbtInstalled = dbtInstalled;
