@@ -15,6 +15,8 @@ import { DBTProjectContainer } from "../dbt_client/dbtProjectContainer";
 import { TelemetryService } from "../telemetry";
 import path = require("path");
 
+const TROUBLESHOOTING_URL = "https://docs.myaltimate.com/troubleshooting/";
+
 export class SqlPreviewContentProvider
   implements TextDocumentContentProvider, Disposable
 {
@@ -275,7 +277,7 @@ export class SqlPreviewContentProvider
       const project = this.dbtProjectContainer.findDBTProject(Uri.file(fsPath));
       if (project === undefined) {
         this.telemetry.sendTelemetryError("sqlPreviewNotLoadingError");
-        return "No dbt project is loaded for this file.\nhttps://docs.myaltimate.com/troubleshooting/";
+        return `No dbt project is loaded for this file.\n${TROUBLESHOOTING_URL}`;
       }
       this.telemetry.sendTelemetryEvent("requestCompilation");
       await project.refreshProjectConfig();
