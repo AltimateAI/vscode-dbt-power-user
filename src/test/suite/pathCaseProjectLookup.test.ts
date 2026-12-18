@@ -10,7 +10,7 @@ import {
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import * as path from "path";
-import { window } from "vscode";
+import { Disposable, TextDocumentContentProvider, window } from "vscode";
 import { SqlPreviewContentProvider } from "../../content_provider/sqlPreviewContentProvider";
 import { DBTProject } from "../../dbt_client/dbtProject";
 import { DBTProjectContainer } from "../../dbt_client/dbtProjectContainer";
@@ -219,10 +219,11 @@ describe("the compiled preview of a model in a folder whose name has a %", () =>
           };
         },
       } as unknown as DBTProjectContainer;
-      const provider = new SqlPreviewContentProvider(dbtProjectContainer, {
-        sendTelemetryEvent: () => undefined,
-        sendTelemetryError: () => undefined,
-      } as any);
+      const provider: TextDocumentContentProvider & Disposable =
+        new SqlPreviewContentProvider(dbtProjectContainer, {
+          sendTelemetryEvent: () => undefined,
+          sendTelemetryError: () => undefined,
+        } as any);
       // A query-preview URI's fsPath is already decoded, as VS Code gives it.
       const previewUri = {
         fsPath: file,
