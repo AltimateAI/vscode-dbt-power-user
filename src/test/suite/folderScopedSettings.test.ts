@@ -79,6 +79,7 @@ import { DBTWorkspaceFolder } from "../../dbt_client/dbtWorkspaceFolder";
 import { VSCodeDBTConfiguration } from "../../dbt_client/vscodeConfiguration";
 import { DbtDocumentFormattingEditProvider } from "../../document_formatting_edit_provider/dbtDocumentFormattingEditProvider";
 import { container } from "../../inversify.config";
+import { DbtPowerUserActionsCenter } from "../../quickpick";
 import { isQuotedIdentifier } from "../../utils";
 import { InsightsPanel } from "../../webview_provider/insightsPanel";
 import { QueryResultPanel } from "../../webview_provider/queryResultPanel";
@@ -698,7 +699,7 @@ describe("reads in the extension pass the project, file or folder", () => {
   });
 
   it.each([false, true])(
-    "opens the warned project's settings with an existing editor: %s",
+    "opens warned projects then follows the editor on ordinary reopen (ready: %s)",
     async (ready) => {
       const panel = Object.create(InsightsPanel.prototype);
       const config = {
@@ -724,24 +725,33 @@ describe("reads in the extension pass the project, file or folder", () => {
       windowAny.activeTextEditor = ready
         ? { document: { uri: Uri.file(DOCS_FOLDER) } }
         : undefined;
-      const open = (projectRoot: string) =>
-        panel.onEvent({
-          command: "openDeferSettings",
-          payload: { projectRoot },
-        });
-      await open(DBT_FOLDER);
+      const register = jest.spyOn(commands, "registerCommand").mockClear();
+      new DbtPowerUserActionsCenter(
+        {} as never,
+        {} as never,
+        panel.dbtProjectContainer,
+        {} as never,
+        { fire: panel.onEvent.bind(panel) } as never,
+        {} as never,
+      );
+      const open = register.mock.calls.find(
+        ([id]) => id === "dbtPowerUser.openInsights",
+      )![1];
+      await open(Uri.file(DBT_FOLDER));
       await panel.handleCommand({
         command: "getDeferToProductionConfig",
         projectRoot: DOCS_FOLDER,
       });
-      await open(DOCS_FOLDER);
+      await open(Uri.file(DOCS_FOLDER));
+      await open();
       if (!ready) {
         panel.onWebviewReady();
       }
       const roots = postMessage.mock.calls
         .filter(([message]) => message.command === "openDeferSettings")
         .map(([message]) => message.args.body);
-      expect(roots).toEqual([DBT_FOLDER, DOCS_FOLDER]);
+      expect(roots).toEqual([DBT_FOLDER, DOCS_FOLDER, ""]);
+      windowAny.activeTextEditor = { document: { uri: Uri.file(DOCS_FOLDER) } };
       for (const projectRoot of roots) {
         await panel.handleCommand({
           command: "getDeferToProductionConfig",
@@ -751,7 +761,7 @@ describe("reads in the extension pass the project, file or folder", () => {
           expect.objectContaining({
             args: expect.objectContaining({
               body: expect.objectContaining({
-                projectPath: projectRoot,
+                projectPath: projectRoot || DOCS_FOLDER,
                 config,
               }),
             }),

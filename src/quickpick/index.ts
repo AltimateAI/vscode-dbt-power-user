@@ -23,12 +23,10 @@ export class DbtPowerUserActionsCenter implements Disposable {
     commands.registerCommand(
       "dbtPowerUser.openInsights",
       async (projectRoot?: Uri) => {
-        if (projectRoot) {
-          this.emitterService.fire({
-            command: "openDeferSettings",
-            payload: { projectRoot: projectRoot.fsPath },
-          });
-        }
+        this.emitterService.fire({
+          command: "openDeferSettings",
+          payload: { projectRoot: projectRoot?.fsPath ?? "" },
+        });
         await commands.executeCommand("dbtPowerUser.Insights.focus");
       },
     );

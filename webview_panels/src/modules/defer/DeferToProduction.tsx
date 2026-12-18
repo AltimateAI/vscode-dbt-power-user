@@ -64,7 +64,18 @@ const DeferToProduction = ({
     projectPath: string;
     dbtIntegrationMode: DbtIntegrationMode;
   }) => {
-    setDeferState(args.config || DefaultDeferState);
+    if (
+      args.projectPath === selectedRoot.current &&
+      args.config?.manifestPathType === ManifestPathType.REMOTE &&
+      !args.config.projectIntegrations
+    ) {
+      setDeferState((previous) => ({
+        ...args.config,
+        projectIntegrations: previous.projectIntegrations,
+      }));
+    } else {
+      setDeferState(args.config || DefaultDeferState);
+    }
     selectedRoot.current = args.projectPath;
     setDbtProjectRoot(args.projectPath);
     setDbtIntegrationMode(args.dbtIntegrationMode);

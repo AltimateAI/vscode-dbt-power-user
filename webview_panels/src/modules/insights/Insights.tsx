@@ -19,10 +19,10 @@ const Insights = (): JSX.Element => {
   useEffect(() => {
     const openSettings = (event: MessageEvent<IncomingMessageProps>) => {
       if (event.data?.command === "openDeferSettings") {
-        setDeferRequest(({ id }) => ({
-          id: id + 1,
-          root: event.data.args.body as string,
-        }));
+        const root = event.data.args.body as string;
+        setDeferRequest((request) =>
+          root || request.root ? { id: request.id + 1, root } : request,
+        );
       }
     };
     window.addEventListener("message", openSettings);
