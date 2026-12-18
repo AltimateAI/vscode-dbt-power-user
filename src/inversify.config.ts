@@ -85,6 +85,7 @@ import { ValidationProvider } from "./validation_provider";
 import { DBTClient } from "./dbt_client";
 import { AltimateDatapilot } from "./dbt_client/datapilot";
 import { DBTProjectContainer } from "./dbt_client/dbtProjectContainer";
+import { SourceWatcherCheck } from "./dbt_client/sourceWatcherCheck";
 import { DbtPowerUserMcpServer } from "./mcp";
 import { DbtPowerUserMcpServerTools } from "./mcp/server";
 
@@ -1450,6 +1451,17 @@ container
   .inSingletonScope();
 
 container
+  .bind(SourceWatcherCheck)
+  .toDynamicValue((context) => {
+    return new SourceWatcherCheck(
+      context.container.get(DBTProjectContainer),
+      context.container.get(TelemetryService),
+      context.container.get("DBTTerminal"),
+    );
+  })
+  .inSingletonScope();
+
+container
   .bind(SqlFmtAvailabilityNotifier)
   .toDynamicValue((context) => {
     return new SqlFmtAvailabilityNotifier(
@@ -1757,6 +1769,7 @@ container
       context.container.get(AltimateAuthService),
       context.container.get(AltimateCodeChatService),
       context.container.get(ValidationProvider),
+      context.container.get(PythonEnvironment),
     );
   })
   .inSingletonScope();
@@ -1960,6 +1973,7 @@ container
       context.container.get(WhatsNewPanel),
       context.container.get(AltimateConnectService),
       context.container.get(IntegrationModeService),
+      context.container.get(SourceWatcherCheck),
     );
   })
   .inSingletonScope();

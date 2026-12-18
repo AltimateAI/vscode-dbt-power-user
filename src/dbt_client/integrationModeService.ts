@@ -24,7 +24,14 @@ import {
   WorkspaceFolder,
 } from "vscode";
 import { parse as parseYaml } from "yaml";
+import type { NotInstalledReason } from ".";
 import { TelemetryService } from "../telemetry";
+import { DBT_ENVIRONMENT_UNKNOWN } from "../telemetry/events";
+import {
+  interpreterId,
+  interpreterSalt,
+  pythonMinorVersion,
+} from "../telemetry/interpreter";
 import {
   dbtCoreManifestWrittenAt,
   dbtCoreRecordFile,
@@ -58,6 +65,7 @@ import {
   windowAdapterCheck,
 } from "./integrationMode";
 import {
+  comparablePath,
   HeldNote,
   isInterpreterPath,
   PythonEnvironment,
@@ -73,6 +81,8 @@ export const PARSE_FAILED_OFFERED_KEY =
   "dbtPowerUser.fusionAutoSwitchParseFailedOffered";
 /** globalState key: when a dbt Core mode window last read dbt 1.x on this machine. */
 export const DBT_CORE_WORKED_KEY = "dbtPowerUser.dbtCoreWorkedAt";
+/** globalState key: the interpreter dbt Core last worked with. */
+export const DBT_CORE_PYTHON_KEY = "dbtPowerUser.dbtCoreWorkedPython";
 /** workspaceState key: the last trial parse of a dbt Fusion binary (`RememberedTrial`). */
 export const FUSION_TRIAL_KEY = "dbtPowerUser.fusionTrial";
 /** A failed trial is tried again after a day: the project or setup may be fixed. */
@@ -367,6 +377,8 @@ export interface DbtCoreEvidence {
 /** What `resolve` found about a window with a dbt 2.x binary. */
 interface SwitchFindings {
   binary: DbtV2Binary;
+  /** The interpreter the dbt-core check ran on. */
+  pythonPath?: string;
   dbtCoreCheck: DbtCoreCheck;
   adapters: AdapterFindings;
   adapterTypes: string;
@@ -546,6 +558,12 @@ export class IntegrationModeService {
   private disposed = false;
   /** Writing the record in the user's home failed in this window: not tried again. */
   private dbtCoreRecordFailed = false;
+  /** Kept for the window, so an interpreter has one id in it. */
+  private interpreterSalt?: string;
+  /** The "dbt is not installed" errors counted, each reason once per interpreter. */
+  private notInstalledCounted = new Set<string>();
+  /** The interpreters that imported dbt in this window, each asked once. */
+  private readonly pythonsWithDbt = new Set<string>();
 
   constructor(
     private pythonEnvironment: PythonEnvironment,
@@ -574,8 +592,13 @@ export class IntegrationModeService {
   ): Promise<string> {
     this.workspaceState = workspaceState;
     this.globalState = globalState;
+    this.pythonEnvironment.rememberedInterpreter = () => {
+      const remembered = globalState?.get<unknown>(DBT_CORE_PYTHON_KEY);
+      return typeof remembered === "string" ? remembered : undefined;
+    };
     let configured = readConfiguredDbtIntegration();
     let binary: DbtV2Binary | undefined;
+    let pythonPath: string | undefined;
     let dbtCoreCheck: DbtCoreCheck = "noInterpreter";
     let dbtCoreDetail: string | undefined;
     let dbtLoom = false;
@@ -594,7 +617,7 @@ export class IntegrationModeService {
       env = this.pythonEnvironment.getEnvironmentVariables();
       // The selected interpreter, or `dbt.dbtPythonPathOverride` without the
       // Python extension; empty when there is no interpreter at all.
-      const pythonPath = this.pythonEnvironment.pythonPath || undefined;
+      pythonPath = this.pythonEnvironment.pythonPath || undefined;
       // Read with the path: the check judges the interpreter by where it came
       // from when it was read, even if the override changes meanwhile.
       const fromOverride = this.pythonEnvironment.pythonPathFromOverride;
@@ -635,6 +658,7 @@ export class IntegrationModeService {
     if (binary) {
       const found: SwitchFindings = {
         binary,
+        pythonPath,
         dbtCoreCheck,
         adapters,
         // Adapter names as telemetry sees them; anything else a profile holds is "other".
@@ -698,9 +722,16 @@ export class IntegrationModeService {
       adapterTypes: found.adapterTypes,
       ...heldDetails(this.switchHeld),
       ...dbtCoreImportErrorProperty(dbtCoreDetail),
+      ...this.interpreterProperties(found.pythonPath),
     });
     if (reason === "fusionTrial" && found.projectRoots.length > 0) {
-      this.startTrial(binary, found.projectRoots, found.env, dbtCoreCheck);
+      this.startTrial(
+        binary,
+        found.projectRoots,
+        found.env,
+        dbtCoreCheck,
+        found.pythonPath,
+      );
     }
   }
 
@@ -731,7 +762,77 @@ export class IntegrationModeService {
       fusionAdapterCheck: adapters.check,
       adapterTypes: found.adapterTypes,
       trial: found.remembered?.outcome === "parsed" ? "parsed" : "none",
+      ...this.interpreterProperties(found.pythonPath),
     });
+  }
+
+  /**
+   * An interpreter for telemetry: `interpreterId`, left out without a path to
+   * one (a bare `python` runs whatever is on the PATH) or without
+   * globalState, and `pythonVersion`, unknown unless the Python extension
+   * read it for this interpreter. Never throws.
+   */
+  private interpreterProperties(pythonPath: string | undefined): {
+    interpreterId?: string;
+    pythonVersion: string;
+  } {
+    if (!pythonPath || !isInterpreterPath(pythonPath)) {
+      return { pythonVersion: DBT_ENVIRONMENT_UNKNOWN };
+    }
+    let pythonVersion = DBT_ENVIRONMENT_UNKNOWN;
+    try {
+      pythonVersion = pythonMinorVersion(
+        this.pythonEnvironment.pythonVersionOf(pythonPath),
+      );
+      if (!this.globalState) {
+        return { pythonVersion };
+      }
+      this.interpreterSalt ??= interpreterSalt(this.globalState);
+      return {
+        interpreterId: interpreterId(
+          comparablePath(pythonPath),
+          this.interpreterSalt,
+        ),
+        pythonVersion,
+      };
+    } catch (error) {
+      this.terminal.debug(
+        "dbtIntegrationInterpreter",
+        "Could not describe the interpreter for telemetry",
+        error,
+      );
+      return { pythonVersion };
+    }
+  }
+
+  /**
+   * Counts an error that says dbt, or the Python it needs, is missing, once
+   * per reason and interpreter in this window: detection runs again on every
+   * change of interpreter, and more than once for one change.
+   */
+  notInstalledShown(
+    reason: NotInstalledReason,
+    pythonPath = this.pythonEnvironment.pythonPath,
+    heldReason = this.switchHeld?.reason,
+  ): void {
+    try {
+      const key = `${reason}:${pythonPath}`;
+      if (this.notInstalledCounted.has(key)) {
+        return;
+      }
+      this.notInstalledCounted.add(key);
+      this.telemetry.sendTelemetryEvent("dbtNotInstalledShown", {
+        reason,
+        ...(heldReason ? { heldReason } : {}),
+        ...this.interpreterProperties(pythonPath),
+      });
+    } catch (error) {
+      this.terminal.debug(
+        "dbtNotInstalledShown",
+        "Could not count the error",
+        error,
+      );
+    }
   }
 
   /**
@@ -853,6 +954,7 @@ export class IntegrationModeService {
     projectRoots: string[],
     env: EnvironmentVariables,
     dbtCoreCheck: DbtCoreCheck,
+    pythonPath: string | undefined,
   ): void {
     const controller = new AbortController();
     const version = binary.version.join(".");
@@ -896,6 +998,7 @@ export class IntegrationModeService {
             ...(failed?.firstErrorCode
               ? { firstErrorCode: failed.firstErrorCode }
               : {}),
+            ...this.interpreterProperties(pythonPath),
           },
           {
             durationMs: result.durationMs,
@@ -950,8 +1053,11 @@ export class IntegrationModeService {
    * and profile and in the user's home, so other windows aren't switched for
    * `DBT_CORE_RECENT_MS`, and stops this window's trial, which dbt Core
    * working makes moot. Each record is written at most once an hour.
+   * `pythonPath`, the interpreter selected now, is kept in globalState only and
+   * written whenever it changes, once it has imported dbt: a parse can end on
+   * the interpreter selected before it. A bare command names no one interpreter.
    */
-  async dbtCoreWorked(): Promise<void> {
+  async dbtCoreWorked(pythonPath?: string): Promise<void> {
     this.trial?.controller.abort();
     const now = Date.now();
     const writtenLately = (at: unknown) =>
@@ -965,9 +1071,27 @@ export class IntegrationModeService {
       if (!writtenLately(this.globalState?.get<unknown>(DBT_CORE_WORKED_KEY))) {
         await this.globalState?.update(DBT_CORE_WORKED_KEY, now);
       }
+      if (
+        pythonPath &&
+        path.isAbsolute(pythonPath) &&
+        this.globalState?.get<unknown>(DBT_CORE_PYTHON_KEY) !== pythonPath &&
+        (await this.importsDbt(pythonPath))
+      ) {
+        await this.globalState?.update(DBT_CORE_PYTHON_KEY, pythonPath);
+      }
     } finally {
       await inHome;
     }
+  }
+
+  private async importsDbt(pythonPath: string): Promise<boolean> {
+    if (
+      !this.pythonsWithDbt.has(pythonPath) &&
+      (await this.pythonEnvironment.importsDbt(pythonPath))
+    ) {
+      this.pythonsWithDbt.add(pythonPath);
+    }
+    return this.pythonsWithDbt.has(pythonPath);
   }
 
   /**
@@ -1570,6 +1694,7 @@ export class IntegrationModeService {
   /** Shows a held window's message where dbt Core mode cannot start. */
   private async showHeld(held: SwitchHeld): Promise<void> {
     const { text, actions, info } = heldMessage(held, "error");
+    this.notInstalledShown("dbtCoreNotFound", undefined, held.reason);
     const answer = await answerTo(
       info
         ? window.showInformationMessage(text, ...actions)

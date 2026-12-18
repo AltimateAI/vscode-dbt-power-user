@@ -50,6 +50,15 @@ describe("lineageCardKind", () => {
     ["dbt-not-found", "ModuleNotFoundError: No module named dbt"],
     ["dbt-broken", "No module named 'dbt.adapters.duckdb'"],
     ["dbt-broken", "No module named 'agate'"],
+    // dbt-integration names the error of a dbt that is there and fails to import.
+    [
+      "dbt-broken",
+      "An error occured while initializing the dbt project: dbt is installed but could not be imported. ModuleNotFoundError: No module named 'mashumaro'",
+    ],
+    [
+      "dbt-broken",
+      'An error occured while initializing the dbt project: dbt is installed but could not be imported. UnserializableField: Field "schema" of type Optional[str] in JSONObjectSchema is not serializable',
+    ],
     [
       "dbt-broken",
       "ImportError: cannot import name 'BaseRelation' from 'dbt.adapters.base' (/x/site-packages/dbt/adapters/base/__init__.py)",
@@ -163,6 +172,34 @@ describe("lineageCard", () => {
       "tryAgain",
     ]);
     expect(result.setup).toBe(true);
+  });
+
+  it("offers another Python that has dbt first, by a name a person knows", () => {
+    const pythonWithDbt = {
+      path: "/ws/transform/.venv/bin/python",
+      environment: ".venv",
+      pythonVersion: "3.12",
+      dbtVersion: "1.11.0rc1",
+    };
+    const result = card("No module named 'dbt'", { pythonWithDbt });
+    expect(result.actions.map(({ id, label }) => [id, label])).toEqual([
+      ["usePython", "Use .venv (Python 3.12, dbt 1.11)"],
+      ["selectInterpreter", "Select Python interpreter"],
+      ["installDbt", "Install dbt"],
+      ["tryAgain", "Try again"],
+    ]);
+    expect(result.detail).toBe(
+      `${card("No module named 'dbt'").detail} dbt is already installed in /ws/transform/.venv/bin/python.`,
+    );
+    expect(
+      card("No module named 'dbt'", {
+        pythonWithDbt: {
+          ...pythonWithDbt,
+          path: "/usr/bin/python3",
+          environment: undefined,
+        },
+      }).actions[0].label,
+    ).toBe("Use Python 3.12 (dbt 1.11)");
   });
 
   it("still reads when the interpreter isn't known", () => {

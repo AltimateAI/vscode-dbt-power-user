@@ -20,6 +20,7 @@ import {
   readConfiguredDbtIntegration,
 } from "./dbt_client/integrationMode";
 import { IntegrationModeService } from "./dbt_client/integrationModeService";
+import { SourceWatcherCheck } from "./dbt_client/sourceWatcherCheck";
 import { DefinitionProviders } from "./definition_provider";
 import { DocumentFormattingEditProviders } from "./document_formatting_edit_provider";
 import { HoverProviders } from "./hover_provider";
@@ -38,6 +39,10 @@ import {
   handleExecutionsExhausted,
   updateCachedAvailableExecutions,
 } from "./services/creditsService";
+import {
+  noteAltimateCredentialsChanged,
+  showDipprMigrationNotice,
+} from "./services/dipprMigrationNotice";
 import { StatusBars } from "./statusbar";
 import { TelemetryService } from "./telemetry";
 import { TelemetryEvents } from "./telemetry/events";
@@ -80,6 +85,17 @@ function dbtMajorVersion(project: {
 }): number | undefined {
   try {
     return project.getDBTVersion()?.[0];
+  } catch {
+    return undefined;
+  }
+}
+
+/** The interpreter selected for a project; reading it can throw. */
+function selectedInterpreter(project: {
+  getPythonPath(): string | undefined;
+}): string | undefined {
+  try {
+    return project.getPythonPath();
   } catch {
     return undefined;
   }
@@ -128,6 +144,7 @@ export class DBTPowerUserExtension implements Disposable {
     private whatsNewPanel: WhatsNewPanel,
     private altimateConnectService: AltimateConnectService,
     private integrationModeService: IntegrationModeService,
+    private sourceWatcherCheck: SourceWatcherCheck,
   ) {
     this.disposables.push(
       this.dbtProjectContainer,
@@ -150,6 +167,7 @@ export class DBTPowerUserExtension implements Disposable {
       this.whatsNewPanel,
       this.altimateConnectService,
       this.integrationModeService,
+      this.sourceWatcherCheck,
     );
   }
 
@@ -253,6 +271,14 @@ export class DBTPowerUserExtension implements Disposable {
         if (!e.affectsConfiguration("dbt")) {
           return;
         }
+        // An open Dippr migration prompt belongs to the account it was shown for.
+        if (
+          e.affectsConfiguration("dbt.altimateAiKey") ||
+          e.affectsConfiguration("dbt.altimateInstanceName") ||
+          e.affectsConfiguration("dbt.altimateUrl")
+        ) {
+          noteAltimateCredentialsChanged();
+        }
         // Credentials changed (sign-in / sign-out / instance switch): the initial
         // activation fetch is gated on auth and never retried, so refresh here.
         if (
@@ -292,7 +318,7 @@ export class DBTPowerUserExtension implements Disposable {
             ({ project, inProgress }) => {
               if (!inProgress && dbtMajorVersion(project) === 1) {
                 void this.integrationModeService
-                  .dbtCoreWorked()
+                  .dbtCoreWorked(selectedInterpreter(project))
                   .catch((error) =>
                     this.telemetry.sendTelemetryError(
                       "dbtIntegrationDbtCoreWorkedError",
@@ -370,6 +396,10 @@ export class DBTPowerUserExtension implements Disposable {
       // Fetch credits balance if user is authenticated (failures are silently ignored)
       if (this.altimateAuthService.isAuthenticated()) {
         void fetchAndCacheCredits(this.altimateRequest);
+        void showDipprMigrationNotice(
+          this.altimateRequest,
+          context.globalState,
+        );
       }
       // Keep the cached credits balance live: the backend sets an
       // `X-Credits-Remaining` header on every response, so each action updates

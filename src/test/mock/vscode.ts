@@ -207,6 +207,8 @@ export const workspace = {
   textDocuments: [] as any[],
   notebookDocuments: [] as any[],
   onDidChangeTextDocument: jest.fn().mockReturnValue({ dispose: jest.fn() }),
+  onWillSaveTextDocument: jest.fn().mockReturnValue({ dispose: jest.fn() }),
+  onDidSaveTextDocument: jest.fn().mockReturnValue({ dispose: jest.fn() }),
   onDidChangeNotebookDocument: jest
     .fn()
     .mockReturnValue({ dispose: jest.fn() }),

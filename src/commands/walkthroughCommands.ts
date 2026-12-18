@@ -2,7 +2,7 @@ import {
   CommandProcessExecutionFactory,
   DBTTerminal,
 } from "@altimateai/dbt-integration";
-import { existsSync } from "fs";
+import { existsSync, rmSync } from "fs";
 import { inject } from "inversify";
 import { join } from "path";
 import { gte } from "semver";
@@ -15,10 +15,19 @@ import {
 } from "vscode";
 import { DBTProjectContainer } from "../dbt_client/dbtProjectContainer";
 import { getDbtIntegrationMode } from "../dbt_client/integrationMode";
-import { PythonEnvironment } from "../dbt_client/pythonEnvironment";
+import {
+  PythonEnvironment,
+  PythonInterpreterPromptAnswer,
+} from "../dbt_client/pythonEnvironment";
 import { ProjectQuickPickItem } from "../quickpick/projectQuickPick";
 import { TelemetryService } from "../telemetry";
 import { getFirstWorkspacePath } from "../utils";
+import { dbtCoreVersionsFor } from "./dbtCoreVersions";
+import {
+  PIP_PROBE,
+  PipInstallTarget,
+  pipInstallTarget,
+} from "./pipInstallTarget";
 
 enum PromptAnswer {
   YES = "Yes",
@@ -29,6 +38,7 @@ enum DbtInstallationPromptAnswer {
   INSTALL = "Install dbt core",
   INSTALL_CLOUD = "Install dbt cloud",
   INSTALL_FUSION = "Install dbt fusion",
+  INSTALL_ANYWAY = "Install anyway",
 }
 
 export class WalkthroughCommands {
@@ -206,7 +216,7 @@ export class WalkthroughCommands {
 
           // Initialize after installation
           await this.dbtProjectContainer.detectDBT();
-          this.dbtProjectContainer.initialize();
+          this.dbtProjectContainer.initialize("dbtInstall");
         } catch (err) {
           error = err;
           this.telemetry.sendTelemetryError("installDbtFusionError", err, {
@@ -224,6 +234,38 @@ export class WalkthroughCommands {
         commands.executeCommand("dbtPowerUser.installDbt");
       }
     }
+  }
+
+  /**
+   * Says that dbt Core doesn't support this Python yet and offers another
+   * interpreter. Resolves to whether to install all the same: support can
+   * arrive before an update of this extension does.
+   */
+  private async confirmUnsupportedPython(
+    python: string,
+    supportedPythons: string,
+  ): Promise<boolean> {
+    this.telemetry.sendTelemetryEvent("installDbtCoreUnsupportedPython", {
+      pythonVersion: python,
+    });
+    // The setting wins over the Python extension's picker.
+    const select = this.pythonEnvironment.pythonPathFromOverride
+      ? PythonInterpreterPromptAnswer.OPEN_SETTING
+      : PythonInterpreterPromptAnswer.SELECT;
+    const answer = await window.showWarningMessage<string>(
+      `dbt Core doesn't support Python ${python} yet. Select an interpreter with Python ${supportedPythons}, then install dbt.`,
+      select,
+      DbtInstallationPromptAnswer.INSTALL_ANYWAY,
+    );
+    if (answer === PythonInterpreterPromptAnswer.SELECT) {
+      commands.executeCommand("python.setInterpreter");
+    } else if (answer === PythonInterpreterPromptAnswer.OPEN_SETTING) {
+      commands.executeCommand(
+        "workbench.action.openSettings",
+        "dbt.dbtPythonPathOverride",
+      );
+    }
+    return answer === DbtInstallationPromptAnswer.INSTALL_ANYWAY;
   }
 
   private async installDbtCloud(): Promise<void> {
@@ -266,7 +308,7 @@ export class WalkthroughCommands {
             throw new Error(stderr);
           }
           await this.dbtProjectContainer.detectDBT();
-          this.dbtProjectContainer.initialize();
+          this.dbtProjectContainer.initialize("dbtInstall");
         } catch (err) {
           error = err;
           this.telemetry.sendTelemetryError(
@@ -289,12 +331,28 @@ export class WalkthroughCommands {
   }
 
   private async installDbtCore(): Promise<void> {
+    // The interpreter may have changed since the version was last read.
+    await this.pythonEnvironment.refreshPythonVersion();
+    const { versions, python, supportedPythons } = dbtCoreVersionsFor(
+      this.pythonEnvironment.pythonVersion,
+    );
+    if (
+      python &&
+      supportedPythons &&
+      !(await this.confirmUnsupportedPython(python, supportedPythons))
+    ) {
+      return;
+    }
     const dbtVersion: QuickPickItem | undefined = await window.showQuickPick(
-      ["1.8", "1.9", "1.10", "1.11"].map((value) => ({
+      versions.map((value) => ({
         label: value,
       })),
       {
         title: "Select your dbt version",
+        placeHolder:
+          python && !supportedPythons
+            ? `Versions that run on Python ${python}, the selected interpreter`
+            : undefined,
         canPickMany: false,
       },
     );
@@ -329,14 +387,17 @@ export class WalkthroughCommands {
     const packageVersion = dbtVersion.label;
     const packageName = this.mapToAdapterPackage(adapter.label);
     const platform = process.platform;
+    const pythonPath = this.pythonEnvironment.pythonPath;
+    const installTarget = await this.probePipInstallTarget(pythonPath);
     const telemetryProps = {
       adapter: adapter.label,
       packageName,
       // The version the user picked to install; `dbtVersion` is the detected
       // version every event carries once a project reports it.
       requestedDbtVersion: packageVersion,
+      installTarget,
       platform,
-      pythonPath: this.pythonEnvironment.pythonPath ?? "unknown",
+      pythonPath: pythonPath ?? "unknown",
       pythonVersion: this.pythonEnvironment.pythonVersion ?? "unknown",
     };
     this.telemetry.sendTelemetryEvent("installDbtCore", telemetryProps);
@@ -355,7 +416,15 @@ export class WalkthroughCommands {
       installArgs.push(`${packageName}==${packageVersion}`);
     }
 
-    const pythonPath = this.pythonEnvironment.pythonPath;
+    if (installTarget === "externallyManaged" || installTarget === "noPip") {
+      await this.offerVenvInstall(
+        pythonPath,
+        installArgs,
+        telemetryProps,
+        installTarget,
+      );
+      return;
+    }
     let error: unknown;
     await window.withProgress(
       {
@@ -365,9 +434,12 @@ export class WalkthroughCommands {
       },
       async () => {
         try {
+          if (installTarget === "venvWithoutPip") {
+            await this.addPip(pythonPath);
+          }
           await this.runPipInstall(pythonPath, installArgs);
           await this.dbtProjectContainer.detectDBT();
-          this.dbtProjectContainer.initialize();
+          this.dbtProjectContainer.initialize("dbtInstall");
         } catch (err) {
           error = err;
           this.telemetry.sendTelemetryError(
@@ -382,13 +454,14 @@ export class WalkthroughCommands {
       return;
     }
     const message = (error as Error).message ?? String(error);
-    // PEP 668: the interpreter (commonly a Homebrew Python) refuses global
-    // installs. Offer a virtual environment instead of a dead-end retry.
+    // PEP 668, on an interpreter the probe got no answer from. Offer a
+    // virtual environment instead of a dead-end retry.
     if (this.isExternallyManagedError(message)) {
-      await this.handleExternallyManagedInstall(
+      await this.offerVenvInstall(
         pythonPath,
         installArgs,
         telemetryProps,
+        "externallyManaged",
       );
       return;
     }
@@ -426,6 +499,48 @@ export class WalkthroughCommands {
     }
   }
 
+  /** Never throws: an interpreter that can't be asked is left to pip. */
+  private async probePipInstallTarget(
+    pythonPath: string,
+  ): Promise<PipInstallTarget> {
+    try {
+      const { stdout } = await this.commandProcessExecutionFactory
+        .createCommandProcessExecution({
+          command: pythonPath,
+          args: ["-c", PIP_PROBE],
+          cwd: getFirstWorkspacePath(),
+          envVars: this.pythonEnvironment.getEnvironmentVariables(),
+        })
+        .complete();
+      return pipInstallTarget(stdout);
+    } catch (err) {
+      this.dbtTerminal.debug(
+        "walkthroughCommands:probePipInstallTarget",
+        "Could not check whether pip can install into the interpreter",
+        err,
+      );
+      return "unknown";
+    }
+  }
+
+  /** Adds pip to a virtual environment that was made without it. */
+  private async addPip(venvPython: string): Promise<void> {
+    const { stdout, stderr, exitCode } =
+      await this.commandProcessExecutionFactory
+        .createCommandProcessExecution({
+          command: venvPython,
+          args: ["-m", "ensurepip"],
+          cwd: getFirstWorkspacePath(),
+          envVars: this.pythonEnvironment.getEnvironmentVariables(),
+        })
+        .completeWithTerminalOutput();
+    if (exitCode) {
+      throw new Error(
+        `The virtual environment has no pip, and it could not be added: ${stderr || stdout}`,
+      );
+    }
+  }
+
   /**
    * Whether a pip failure is PEP 668 "externally-managed-environment" — the
    * interpreter's stdlib carries an EXTERNALLY-MANAGED marker (Homebrew, Debian,
@@ -442,22 +557,26 @@ export class WalkthroughCommands {
   }
 
   /**
-   * Remediation for an externally-managed interpreter: offer to create a virtual
-   * environment and install dbt there (what the Homebrew error itself
-   * recommends), with an explicit opt-in to override the protection as fallback.
+   * For an interpreter pip can't install into: offer to create a virtual
+   * environment and install dbt there. For an externally managed one that is
+   * what pip itself recommends, and overriding the protection is offered too.
    */
-  private async handleExternallyManagedInstall(
+  private async offerVenvInstall(
     pythonPath: string,
     installArgs: string[],
     telemetryProps: Record<string, string>,
+    reason: "externallyManaged" | "noPip",
   ): Promise<void> {
     const CREATE_VENV = "Create virtual environment";
     const FORCE = "Install anyway";
     const answer = await window.showErrorMessage(
-      `Could not install dbt: the selected Python interpreter (${pythonPath}) is externally managed (PEP 668), ` +
-        `so packages cannot be installed into it globally. Create a virtual environment and install dbt there instead?`,
+      `dbt can't be installed into the selected Python interpreter (${pythonPath}): ` +
+        (reason === "noPip"
+          ? "it has no pip. "
+          : "it is externally managed (PEP 668). ") +
+        "Create a virtual environment in this workspace and install dbt there instead?",
       CREATE_VENV,
-      FORCE,
+      ...(reason === "noPip" ? [] : [FORCE]),
     );
     if (answer === CREATE_VENV) {
       await this.createVenvAndInstallDbtCore(
@@ -498,20 +617,43 @@ export class WalkthroughCommands {
       async () => {
         try {
           if (!existsSync(venvPython)) {
-            const { stderr } = await this.commandProcessExecutionFactory
-              .createCommandProcessExecution({
-                command: pythonPath,
-                args: ["-m", "venv", venvDir],
-                cwd: workspacePath,
-                envVars: this.pythonEnvironment.getEnvironmentVariables(),
-              })
-              .completeWithTerminalOutput();
-            if (!existsSync(venvPython)) {
+            const venvDirExisted = existsSync(venvDir);
+            const { stdout, stderr, exitCode } =
+              await this.commandProcessExecutionFactory
+                .createCommandProcessExecution({
+                  command: pythonPath,
+                  args: ["-m", "venv", venvDir],
+                  cwd: workspacePath,
+                  envVars: this.pythonEnvironment.getEnvironmentVariables(),
+                })
+                .completeWithTerminalOutput();
+            if (exitCode || !existsSync(venvPython)) {
+              // Debian without python3-venv leaves an environment without pip,
+              // which the next attempt would take for a working one.
+              if (!venvDirExisted) {
+                try {
+                  rmSync(venvDir, { recursive: true, force: true });
+                } catch (error) {
+                  // A file still in use. Why the creation failed matters more.
+                  this.dbtTerminal.debug(
+                    "walkthroughCommands:offerVenvInstall",
+                    `Could not remove ${venvDir}`,
+                    error,
+                  );
+                }
+              }
               throw new Error(
-                stderr ||
+                // Debian's advice comes on stdout, next to any warning.
+                [stdout, stderr].filter(Boolean).join("\n") ||
                   `Failed to create a virtual environment at ${venvDir}`,
               );
             }
+          }
+          // A .venv that was there already may have no pip, as uv makes them.
+          if (
+            (await this.probePipInstallTarget(venvPython)) === "venvWithoutPip"
+          ) {
+            await this.addPip(venvPython);
           }
           await this.runPipInstall(venvPython, installArgs);
           // Point the interpreter at the venv before re-detecting so detection
@@ -519,7 +661,7 @@ export class WalkthroughCommands {
           await config.update("dbtPythonPathOverride", venvPython);
           overrideUpdated = true;
           await this.dbtProjectContainer.detectDBT();
-          this.dbtProjectContainer.initialize();
+          this.dbtProjectContainer.initialize("dbtInstall");
         } catch (err) {
           // Don't leave the workspace pointing at a half-set interpreter if a
           // later step failed; restore the previous override.
@@ -570,7 +712,7 @@ export class WalkthroughCommands {
             "--break-system-packages",
           ]);
           await this.dbtProjectContainer.detectDBT();
-          this.dbtProjectContainer.initialize();
+          this.dbtProjectContainer.initialize("dbtInstall");
         } catch (err) {
           error = err;
           this.telemetry.sendTelemetryError(

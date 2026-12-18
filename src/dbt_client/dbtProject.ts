@@ -1,4 +1,4 @@
-import { existsSync, writeFileSync } from "fs";
+import { existsSync, statSync, writeFileSync } from "fs";
 
 import {
   Catalog,
@@ -19,6 +19,7 @@ import {
   DBTProjectIntegrationAdapterEvents,
   DBTTerminal,
   DeferConfig,
+  EnvironmentVariables,
   extractOutputColumns,
   getExternalProjectNamesFromDbtLoomConfig,
   HealthcheckArgs,
@@ -43,6 +44,7 @@ import {
 } from "@altimateai/dbt-integration";
 import { inject } from "inversify";
 import * as path from "path";
+import { isDeepStrictEqual } from "util";
 import {
   commands,
   Diagnostic,
@@ -72,6 +74,10 @@ import { TelemetryService } from "../telemetry";
 import { dbtEnvironmentProperties } from "../telemetry/dbtEnvironment";
 import { TelemetryEvents } from "../telemetry/events";
 import {
+  fusionParseResult,
+  shouldReportFusionParse,
+} from "../telemetry/fusionParse";
+import {
   extendErrorWithSupportLinks,
   getColumnNameByCase,
   getProjectRelativePath,
@@ -98,8 +104,18 @@ import { VSCodeDBTTerminal } from "./vscodeTerminal";
 /** Telemetry attribute: a dbt-loom config is present, in dbt Fusion mode. */
 const DBT_LOOM_CONFIGURED = "dbtLoomConfigured";
 
-/** What asked for a project check after a change outside the project. */
-type RecheckTrigger = "envChange" | "terminalInstall";
+/**
+ * What asked for a project check after a change outside the project: the
+ * environment variables, a package install in a terminal, the extension's own
+ * dbt install, the dbt installation check, or an interpreter detected from the
+ * terminal.
+ */
+export type RecheckTrigger =
+  | "envChange"
+  | "terminalInstall"
+  | "dbtInstall"
+  | "dbtInstallationCheck"
+  | "detectedInterpreter";
 
 /**
  * How long a check after a change outside the project waits for more
@@ -166,6 +182,9 @@ const isSameFile = (left: string, right: string) => {
 export type ProjectErrorPhase = "startup" | "recheck";
 
 export class DBTProject implements Disposable {
+  /** Time past the debounce for the source watcher to report a write the
+   * extension made (see `parseUnlessWatcherReports`). */
+  static readonly OWN_WRITE_GRACE_MS = 3000;
   private _manifestCacheEvent?: ManifestCacheProjectAddedEvent;
   /**
    * When the manifest currently in `_manifestCacheEvent` started being built.
@@ -180,6 +199,9 @@ export class DBTProject implements Disposable {
    * the start time of a later one and call its manifest newer than it is.
    */
   private readonly manifestRebuildStartTimes: number[] = [];
+  // The rebuild diagnostics already accounted for. A dbt Fusion parse that ran to
+  // its end replaces the array; one that was aborted leaves it.
+  private fusionDiagnosticsSeen?: DBTDiagnosticData[];
   readonly projectRoot: Uri;
   private dbtProjectIntegration: DBTProjectIntegrationAdapter;
   // The mode this project was created in. Read once: the window's mode can be
@@ -198,11 +220,24 @@ export class DBTProject implements Disposable {
   };
   // The check recheckAfter scheduled and has not run yet: what first asked
   // for it and how many requests it covers.
+  /** A file the extension wrote, waiting for the source watcher to report a
+   * change (see `parseUnlessWatcherReports`). */
+  private ownWrite?: {
+    heard: boolean;
+    subscription: Disposable;
+    timer: NodeJS.Timeout;
+  };
   private pendingRecheck?: {
     trigger: RecheckTrigger;
     requests: number;
     timer: ReturnType<typeof setTimeout>;
   };
+  // The environment variables dbt's process last restarted with.
+  private checkedEnvironment?: EnvironmentVariables;
+  // What asked for the check that is running, while `recheck` runs one.
+  private runningRecheck?: RecheckTrigger;
+  // The failures `projectCheckFailed` was sent for: each is sent once.
+  private readonly reportedCheckFailures = new Set<string>();
 
   private _onProjectConfigChanged =
     new EventEmitter<ProjectConfigChangedEvent>();
@@ -361,11 +396,13 @@ export class DBTProject implements Disposable {
           "DBTProject",
           `Received rebuildManifestStatusChange event: inProgress=${status.inProgress}`,
         );
+        const oldestRunning = this.manifestRebuildStartTimes[0];
         this.noteRebuildStatus(status.inProgress);
         if (!status.inProgress) {
           // A failed parse sends no manifest, and still says which parser ran.
           this.stampDbtEnvironmentOnTelemetry();
         }
+        this.followFusionParse(status.inProgress, oldestRunning);
         const event: RebuildManifestStatusChange = {
           project: this,
           inProgress: status.inProgress,
@@ -544,7 +581,10 @@ export class DBTProject implements Disposable {
    * no watcher sees. Only while the project shows an error; a change for
    * another workspace folder is skipped. One change can arrive as a burst of
    * notifications, so requests within RECHECK_WINDOW_MS of the first one give
-   * a single check at the end of that window. Never throws.
+   * a single check at the end of that window. A change of the environment
+   * variables that leaves them as the last restart had them is skipped: the
+   * notification also comes for a file written again with the same values.
+   * Never throws.
    */
   private recheckAfter(trigger: RecheckTrigger, folder?: Uri): void {
     try {
@@ -556,6 +596,9 @@ export class DBTProject implements Disposable {
         workspace.getWorkspaceFolder(this.projectRoot)?.uri.fsPath !==
           folder.fsPath
       ) {
+        return;
+      }
+      if (trigger === "envChange" && !this.environmentChanged()) {
         return;
       }
       if (this.pendingRecheck) {
@@ -589,12 +632,13 @@ export class DBTProject implements Disposable {
         { trigger: pending.trigger },
         { requests: pending.requests },
       );
-      this.reparseProject().catch((error) =>
-        this.terminal.debug(
-          "dbtProject:recheckAfter",
-          "The check after a change outside the project failed",
-          error,
-        ),
+      this.recheck(pending.trigger, () => this.reparseProject()).catch(
+        (error) =>
+          this.terminal.debug(
+            "dbtProject:recheckAfter",
+            "The check after a change outside the project failed",
+            error,
+          ),
       );
     } catch (error) {
       this.terminal.debug(
@@ -607,6 +651,67 @@ export class DBTProject implements Disposable {
 
   private needsRecheck(): boolean {
     return this.isProjectCheckFailed() || !!this.getBlockingDiagnostic();
+  }
+
+  /**
+   * Whether the environment variables differ from those dbt's process last
+   * restarted with; true before the first one, and when they can't be read.
+   */
+  private environmentChanged(): boolean {
+    return (
+      this.checkedEnvironment === undefined ||
+      !isDeepStrictEqual(this.checkedEnvironment, this.currentEnvironment())
+    );
+  }
+
+  private currentEnvironment(): EnvironmentVariables | undefined {
+    try {
+      return this.PythonEnvironment.getEnvironmentVariables(
+        workspace.getWorkspaceFolder(this.projectRoot),
+      );
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Runs a project check that starts a new dbt process, for `trigger`. */
+  private async recheck(
+    trigger: RecheckTrigger,
+    check: () => Promise<void>,
+  ): Promise<void> {
+    this.checkedEnvironment = this.currentEnvironment();
+    this.runningRecheck = trigger;
+    try {
+      await check();
+    } finally {
+      this.runningRecheck = undefined;
+    }
+    this.reportFailedRecheck(trigger);
+  }
+
+  /**
+   * Reports a project that still shows an error after the check `trigger` asked
+   * for, once per trigger and kind of error: a check that keeps failing the same
+   * way doesn't keep sending. Never throws.
+   */
+  private reportFailedRecheck(trigger: RecheckTrigger): void {
+    try {
+      if (!this.needsRecheck()) {
+        return;
+      }
+      const properties = { trigger, ...this.describeCheckError() };
+      const failure = JSON.stringify(properties);
+      if (!this.reportedCheckFailures.has(failure)) {
+        this.reportedCheckFailures.add(failure);
+        this.telemetry.sendTelemetryEvent("projectCheckFailed", properties);
+      }
+    } catch (error) {
+      this.terminal.debug(
+        "dbtProject:reportFailedRecheck",
+        "Could not report the failed project check",
+        error,
+      );
+    }
   }
 
   /**
@@ -1059,11 +1164,20 @@ export class DBTProject implements Disposable {
     return projectHealthcheck;
   }
 
-  async initialize(): Promise<void> {
+  /**
+   * Initializes the project on a new dbt process, after dbt was installed or
+   * its interpreter changed: a running process keeps the interpreter it was
+   * started with, and can miss packages installed since.
+   */
+  async restart(trigger: RecheckTrigger): Promise<void> {
+    await this.recheck(trigger, () => this.initialize(true));
+  }
+
+  async initialize(restartProcess = false): Promise<void> {
     // Create command queue for this project
     this.createQueue("all");
 
-    await this.initializeIntegration();
+    await this.initializeIntegration(restartProcess);
 
     // ensure all watchers are cleaned up
     if (this.dbtProjectLog) {
@@ -1076,7 +1190,7 @@ export class DBTProject implements Disposable {
     );
   }
 
-  private async initializeIntegration(): Promise<void> {
+  private async initializeIntegration(restartProcess: boolean): Promise<void> {
     const dbtIntegrationMode = getDbtIntegrationMode();
     // A project can be registered while the Python extension is still
     // activating; the check below reads the interpreter, which is not known
@@ -1092,6 +1206,11 @@ export class DBTProject implements Disposable {
       return;
     }
     try {
+      if (restartProcess) {
+        // Right before `initialize`, which then initializes the new process.
+        // Only the integrations that keep one running have this.
+        this.getCurrentProjectIntegration().restartPythonBridge?.();
+      }
       await this.dbtProjectIntegration.initialize();
     } catch (error) {
       // dbt-integration's `PythonInterpreterNotFound`: the interpreter doesn't exist.
@@ -1118,10 +1237,57 @@ export class DBTProject implements Disposable {
     this.dbtProjectIntegration.rebuildManifest();
   }
 
+  /** Whether a manifest has been parsed for the project. */
+  hasParsedManifest(): boolean {
+    return this._manifestCacheEvent !== undefined;
+  }
+
+  /** How long the source watcher waits after a change before it reports it. */
+  getDebounceForRebuildManifest(): number {
+    return this.dbtProjectIntegration.getDebounceForRebuildManifest();
+  }
+
+  /**
+   * The extension wrote one of the project's files: rebuild the manifest,
+   * unless the source watcher reports a change within its debounce plus
+   * `OWN_WRITE_GRACE_MS`, which means it rebuilds on its own. Without file
+   * change events (a folder mounted into a container from the Windows drive)
+   * this is what makes the write show; with them the project parses once.
+   * Another write while one waits restarts the wait.
+   */
+  parseUnlessWatcherReports(): void {
+    if (this.ownWrite === undefined) {
+      const ownWrite = {
+        heard: false,
+        subscription: this.onSourceFileChanged(() => {
+          ownWrite.heard = true;
+        }),
+        timer: undefined as unknown as NodeJS.Timeout,
+      };
+      this.ownWrite = ownWrite;
+    }
+    const ownWrite = this.ownWrite;
+    clearTimeout(ownWrite.timer);
+    ownWrite.heard = false;
+    ownWrite.timer = setTimeout(() => {
+      this.ownWrite = undefined;
+      ownWrite.subscription.dispose();
+      if (ownWrite.heard) {
+        return;
+      }
+      this.terminal.debug(
+        "DBTProject",
+        `No file change reported for the write in ${this.projectRoot.fsPath}; rebuilding the manifest`,
+      );
+      void this.rebuildManifest();
+    }, this.getDebounceForRebuildManifest() + DBTProject.OWN_WRITE_GRACE_MS);
+  }
+
   /** Re-parse now: restart dbt's Python process so it sees the current
    * environment, then initialize, refresh the config and rebuild the manifest.
    * Settles when done; failures land in diagnostics. */
   async reparseProject(): Promise<void> {
+    this.checkedEnvironment = this.currentEnvironment();
     await this.dbtProjectIntegration.reparseProject();
   }
 
@@ -2387,6 +2553,11 @@ export class DBTProject implements Disposable {
   }
 
   async dispose() {
+    if (this.ownWrite) {
+      clearTimeout(this.ownWrite.timer);
+      this.ownWrite.subscription.dispose();
+      this.ownWrite = undefined;
+    }
     if (this.pendingRecheck) {
       clearTimeout(this.pendingRecheck.timer);
       this.pendingRecheck = undefined;
@@ -2749,6 +2920,26 @@ export class DBTProject implements Disposable {
       .projectConfigDiagnostics.some(({ severity }) => severity === "error");
   }
 
+  /** The error the failed project check shows, in telemetry's terms. */
+  private describeCheckError(): {
+    errorPhase: ProjectErrorPhase;
+    errorKind: string;
+    diagnosticCategory: string;
+  } {
+    // The check's own error first: an older parse error can still stand.
+    const error =
+      this.getCurrentProjectIntegration()
+        .getDiagnostics()
+        .projectConfigDiagnostics.find(
+          ({ severity }) => severity === "error",
+        ) ?? this.getBlockingDiagnostic();
+    return {
+      errorPhase: this.getErrorPhase(),
+      errorKind: error ? classifyLineageError(error.message) : "unknown",
+      diagnosticCategory: error?.category ?? "unknown",
+    };
+  }
+
   /**
    * Notes when the project check fails, and sends `projectCheckPassed` when a
    * failed check passes, whether or not a graph follows. Runs on every
@@ -2758,25 +2949,17 @@ export class DBTProject implements Disposable {
     try {
       const failed = this.isProjectCheckFailed();
       if (failed && this.failedCheck === undefined) {
-        // The check's own error first: an older parse error can still stand.
-        const error =
-          this.getCurrentProjectIntegration()
-            .getDiagnostics()
-            .projectConfigDiagnostics.find(
-              ({ severity }) => severity === "error",
-            ) ?? this.getBlockingDiagnostic();
-        this.failedCheck = {
-          since: Date.now(),
-          errorPhase: this.getErrorPhase(),
-          errorKind: error ? classifyLineageError(error.message) : "unknown",
-          diagnosticCategory: error?.category ?? "unknown",
-        };
+        this.failedCheck = { since: Date.now(), ...this.describeCheckError() };
       } else if (!failed && this.failedCheck !== undefined) {
         const { since, ...properties } = this.failedCheck;
         this.failedCheck = undefined;
-        this.telemetry.sendTelemetryEvent("projectCheckPassed", properties, {
-          msSinceCheckFailed: Date.now() - since,
-        });
+        this.telemetry.sendTelemetryEvent(
+          "projectCheckPassed",
+          this.runningRecheck
+            ? { ...properties, trigger: this.runningRecheck }
+            : properties,
+          { msSinceCheckFailed: Date.now() - since },
+        );
       }
     } catch (error) {
       this.terminal.debug(
@@ -2784,6 +2967,66 @@ export class DBTProject implements Disposable {
         "Could not follow the project check",
         error,
       );
+    }
+  }
+
+  /**
+   * Sends `dbtFusionParsed` when a dbt Fusion parse ends with a result to
+   * report (`shouldReportFusionParse`). A rebuild that was aborted, or ended
+   * before dbt ran, has no result; after a failed project check none is
+   * read. `startedAt` is when the oldest rebuild then running started. Never
+   * throws.
+   */
+  private followFusionParse(inProgress: boolean, startedAt?: number): void {
+    if (this.dbtIntegrationMode !== "fusion") {
+      return;
+    }
+    try {
+      const { rebuildManifestDiagnostics } =
+        this.getCurrentProjectIntegration().getDiagnostics();
+      if (inProgress) {
+        this.fusionDiagnosticsSeen ??= rebuildManifestDiagnostics;
+        return;
+      }
+      if (
+        startedAt === undefined ||
+        rebuildManifestDiagnostics === this.fusionDiagnosticsSeen
+      ) {
+        return;
+      }
+      this.fusionDiagnosticsSeen = rebuildManifestDiagnostics;
+      if (this.isProjectCheckFailed()) {
+        return;
+      }
+      const { outcome, errorCount, warningCount } = fusionParseResult(
+        rebuildManifestDiagnostics,
+        () => this.manifestWrittenSince(startedAt),
+      );
+      if (shouldReportFusionParse(this.projectRoot.fsPath, outcome)) {
+        this.telemetry.sendTelemetryEvent(
+          "dbtFusionParsed",
+          { outcome },
+          { errorCount, warningCount },
+        );
+      }
+    } catch (error) {
+      this.terminal.debug(
+        "dbtProject:followFusionParse",
+        "Could not report the dbt Fusion parse",
+        error,
+      );
+    }
+  }
+
+  private manifestWrittenSince(time: number): boolean {
+    const manifestPath = this.getManifestPath();
+    try {
+      return (
+        manifestPath !== undefined && statSync(manifestPath).mtimeMs >= time
+      );
+    } catch {
+      // No manifest.
+      return false;
     }
   }
 
