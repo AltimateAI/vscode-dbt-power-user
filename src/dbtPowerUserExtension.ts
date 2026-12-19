@@ -399,6 +399,7 @@ export class DBTPowerUserExtension implements Disposable {
         void showDipprMigrationNotice(
           this.altimateRequest,
           context.globalState,
+          this.telemetry,
         );
       }
       // Keep the cached credits balance live: the backend sets an
