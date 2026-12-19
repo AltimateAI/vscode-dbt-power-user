@@ -173,6 +173,89 @@ describe("DBTWorkspaceFolder config watcher: dbt_packages race", () => {
     expect(registerSpy).not.toHaveBeenCalled();
   });
 
+  it("does not register a package under a packages-install-path repeated in dbt_project.yml (last value wins, as in dbt)", () => {
+    // PyYAML, which dbt uses, accepts duplicate keys and keeps the last value.
+    writeFileSync(
+      path.join(tmpRoot, "dbt_project.yml"),
+      "name: jaffle_shop\npackages-install-path: vendor\npackages-install-path: deps_out\n",
+    );
+    mkdirSync(path.join(tmpRoot, "deps_out", "dbt_utils"), {
+      recursive: true,
+    });
+    writeFileSync(
+      path.join(tmpRoot, "deps_out", "dbt_utils", "dbt_project.yml"),
+      "name: dbt_utils\n",
+    );
+
+    const wf = buildWorkspaceFolder();
+    (wf as unknown as { dbtProjects: unknown[] }).dbtProjects = [
+      parentMidInitialize(),
+    ];
+    const registerSpy = jest
+      .spyOn(
+        wf as unknown as {
+          registerDBTProject: (uri: unknown) => Promise<void>;
+        },
+        "registerDBTProject",
+      )
+      .mockResolvedValue(undefined);
+
+    expect(capturedOnCreate).toBeDefined();
+    capturedOnCreate!({
+      fsPath: path.join(tmpRoot, "deps_out", "dbt_utils", "dbt_project.yml"),
+    });
+
+    expect(registerSpy).not.toHaveBeenCalled();
+
+    // The earlier `vendor` value is overridden, so a project under it is a
+    // project of its own and still gets registered.
+    mkdirSync(path.join(tmpRoot, "vendor", "other"), { recursive: true });
+    writeFileSync(
+      path.join(tmpRoot, "vendor", "other", "dbt_project.yml"),
+      "name: other\n",
+    );
+    capturedOnCreate!({
+      fsPath: path.join(tmpRoot, "vendor", "other", "dbt_project.yml"),
+    });
+
+    expect(registerSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not register a package under a custom packages-install-path when dbt_project.yml uses more than 100 aliases", () => {
+    // dbt accepts any number of aliases; the packages path must still resolve.
+    let config =
+      "name: jaffle_shop\npackages-install-path: vendor\nmodels:\n  m0: &defaults\n    materialized: table\n";
+    for (let i = 1; i <= 101; i++) {
+      config += `  m${i}:\n    <<: *defaults\n`;
+    }
+    writeFileSync(path.join(tmpRoot, "dbt_project.yml"), config);
+    mkdirSync(path.join(tmpRoot, "vendor", "dbt_utils"), { recursive: true });
+    writeFileSync(
+      path.join(tmpRoot, "vendor", "dbt_utils", "dbt_project.yml"),
+      "name: dbt_utils\n",
+    );
+
+    const wf = buildWorkspaceFolder();
+    (wf as unknown as { dbtProjects: unknown[] }).dbtProjects = [
+      parentMidInitialize(),
+    ];
+    const registerSpy = jest
+      .spyOn(
+        wf as unknown as {
+          registerDBTProject: (uri: unknown) => Promise<void>;
+        },
+        "registerDBTProject",
+      )
+      .mockResolvedValue(undefined);
+
+    expect(capturedOnCreate).toBeDefined();
+    capturedOnCreate!({
+      fsPath: path.join(tmpRoot, "vendor", "dbt_utils", "dbt_project.yml"),
+    });
+
+    expect(registerSpy).not.toHaveBeenCalled();
+  });
+
   it("still registers a genuinely separate nested project", () => {
     const wf = buildWorkspaceFolder();
     (wf as unknown as { dbtProjects: unknown[] }).dbtProjects = [
