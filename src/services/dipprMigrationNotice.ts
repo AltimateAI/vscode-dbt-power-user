@@ -1,6 +1,7 @@
 import { env, Memento, Uri, window } from "vscode";
 import { AltimateRequest } from "../altimate";
 import type { TelemetryService } from "../telemetry";
+import { TelemetryEvents } from "../telemetry/events";
 import { secureUrl } from "./dipprSignIn";
 
 const DISMISSAL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -10,9 +11,9 @@ const MIGRATE_PATH = "/settings/migrate-to-dippr";
 let credentialsGeneration = 0;
 
 export const DIPPR_NOTICE_EVENTS = {
-  shown: "dipprMigrationNoticeShown",
-  answered: "dipprMigrationNoticeAnswered",
-  skipped: "dipprMigrationNoticeSkipped",
+  shown: TelemetryEvents["DipprMigration/NoticeShown"],
+  answered: TelemetryEvents["DipprMigration/NoticeAnswered"],
+  skipped: TelemetryEvents["DipprMigration/NoticeSkipped"],
 } as const;
 
 /** Why a lookup ended without a notice. Telemetry values are only ever these names. */
