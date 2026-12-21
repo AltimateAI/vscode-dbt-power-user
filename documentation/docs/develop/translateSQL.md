@@ -8,7 +8,7 @@ You can translate SQL queries from one dialect to another using Altimate Code. F
 /// admonition | Requires the Altimate Workspaces extension
     type: info
 
-The **Translate with Altimate** action opens a chat session through the **[Altimate Workspaces](https://marketplace.visualstudio.com/items?itemName=altimateai.vscode-altimate-mcp-server)** extension. Make sure Altimate Workspaces is installed and active before invoking it.
+The **Translate with Altimate Code** action opens a chat session through the **[Altimate Workspaces](https://marketplace.visualstudio.com/items?itemName=altimateai.vscode-altimate-mcp-server)** extension. Make sure Altimate Workspaces is installed and active before invoking it.
 ///
 
 ### Supported SQL dialects
@@ -19,27 +19,27 @@ bigquery, clickhouse, databricks, doris, duckdb, hive, mysql, oracle, postgres, 
 
 ![New translate file](images/newTranslateFile.png)
 
-### Step 2: Right-click → Altimate Code → Translate with Altimate
+### Step 2: Right-click → Altimate Code → Translate with Altimate Code
 
-Open the right-click context menu on the `.sql` file, expand the **Altimate Code** submenu, and select **Translate with Altimate**.
+Open the right-click context menu on the `.sql` file, expand the **Altimate Code** submenu, and select **Translate with Altimate Code**.
 
 ![Right-click Altimate Code → Translate](images/rightClickTranslate.png)
 
 /// admonition | Where to find it
     type: tip
 
-The Altimate Code submenu shows four default actions: **Explain**, **Optimize**, **Change**, and **Translate**. **Translate with Altimate** is the fourth entry and only appears on `.sql` / `.jinja-sql` files.
+The Altimate Code submenu shows four default actions: **Explain**, **Optimize**, **Change**, and **Translate**. **Translate with Altimate Code** is the fourth entry and only appears on `.sql` / `.jinja-sql` files.
 ///
 
 ### Step 3: Pick source and destination dialects
 
 A two-step quick pick appears in VS Code:
 
-1. **Translate SQL — Step 1 of 2** — pick the **source dialect** (the current dialect of the SQL in the file).
+1. **Translate SQL with Altimate Code — Step 1 of 2** — pick the **source dialect** (the current dialect of the SQL in the file).
 
     ![Translate source prompt](images/translateSourcePrompt.png)
 
-2. **Translate SQL — Step 2 of 2** — pick the **target dialect** (the dialect you want to translate to). The adapter type of your current dbt project is bubbled to the top of the list and marked "current project" — you can pick it or choose any other dialect.
+2. **Translate SQL with Altimate Code — Step 2 of 2** — pick the **target dialect** (the dialect you want to translate to). The adapter type of your current dbt project is bubbled to the top of the list and marked "current project" — you can pick it or choose any other dialect.
 
     ![Translate target prompt](images/translateTargetPrompt.png)
 

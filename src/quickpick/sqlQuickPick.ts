@@ -36,7 +36,7 @@ export class DbtSQLAction {
             "dbtPowerUser.validateSql",
           ),
           new SQLActionItem(
-            "Explain query",
+            "Explain query with Altimate Code",
             {
               light: Uri.file(
                 path.join(

@@ -60,7 +60,7 @@ const QueryPanel = (): JSX.Element => {
                     })
                   }
                 >
-                  Profile Query
+                  Profile with Altimate Code
                 </Button>
               )}
               <OptimizeWarehouseButton />

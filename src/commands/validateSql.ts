@@ -374,9 +374,9 @@ export class ValidateSql {
         .join("; ");
       const clicked = await window.showErrorMessage(
         `SQL validation: ${sqlErrors.length} error(s) — ${errorSummary}`,
-        "Fix this SQL",
+        "Fix with Altimate Code",
       );
-      if (clicked === "Fix this SQL") {
+      if (clicked === "Fix with Altimate Code") {
         this.telemetry.sendTelemetryEvent(
           TelemetryEvents["AltimateCode/SqlValidationFixClick"],
           { modelName },

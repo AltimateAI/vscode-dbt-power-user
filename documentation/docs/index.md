@@ -121,7 +121,7 @@ Features are grouped by what each tier requires:
 | [Autocomplete code](develop/autocomplete) | [Sign in with Altimate](setup/installation) | [Documentation Generation AI](document/generatedoc) |
 | [Compiled SQL preview](develop/compiledCode) | [User-level collaboration](govern/collaboration/#code-collaboration-workflow) | [Tests Generation AI](test/writetests) |
 | [Click to Run Models](develop/clicktorun) | [Defer to prod](test/defertoprod) | [Query Explanation AI](develop/explanation) |
-| [Run tests](test/runtests) | [Project Governance (VS Code)](govern/governance) | [Optimize SQL with Altimate](develop/optimize) |
+| [Run tests](test/runtests) | [Project Governance (VS Code)](govern/governance) | [Optimize SQL with Altimate Code](develop/optimize) |
 | [Auto-gen dbt from source](develop/genmodelSource) | [Project Governance (CI/CD)](govern/governance) | [Query Translation AI](develop/translateSQL) |
 | [Preview query results](test/queryResults) | [Project Governance (SaaS UI)](govern/governance) | [Auto-gen dbt from SQL](develop/genmodelSQL) |
 | [Run ad hoc query](test/adhocquery) | [SQL Visualizer](test/sqlvisualizer) | [Chat about model / column](test/lineage) |

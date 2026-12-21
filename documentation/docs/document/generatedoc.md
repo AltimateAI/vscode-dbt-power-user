@@ -11,8 +11,8 @@ Instead of writing documentation manually, you can generate the documentation!
 
 The fastest way to add a description or test to **one** column is to hover the `name:` value of that column in your `schema.yml`. Two Altimate Code actions appear in the hover popup:
 
-- ✏️ **Suggest description** — drafts a clear description with business context.
-- 🧪 **Suggest tests** — suggests appropriate dbt tests (`not_null`, `unique`, `accepted_values`, `relationships`, etc.).
+- ✏️ **Suggest description with Altimate Code** — drafts a clear description with business context.
+- 🧪 **Suggest tests with Altimate Code** — suggests appropriate dbt tests (`not_null`, `unique`, `accepted_values`, `relationships`, etc.).
 
 Clicking either action opens Altimate Code chat beside the editor with a pre-filled prompt — no need to open the Documentation Editor for a single column.
 

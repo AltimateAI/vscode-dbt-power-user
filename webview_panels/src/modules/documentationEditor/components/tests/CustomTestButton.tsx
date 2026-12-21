@@ -44,7 +44,7 @@ const CustomTestButton = ({ column, type }: Props): JSX.Element => {
       className={`${classes.customTest} ${classes.newTestTag} btn btn-outline-secondary`}
       onClick={onClick}
     >
-      Custom Test
+      Custom Test with Altimate Code
       <ShinesIcon />
     </ListGroupItem>
   );
