@@ -8,19 +8,19 @@ Updating or changing an existing dbt (or SQL) model using natural language is st
 /// admonition | Requires the Altimate Workspaces extension
     type: info
 
-The **Change with Altimate** action opens a chat session through the **[Altimate Workspaces](https://marketplace.visualstudio.com/items?itemName=altimateai.vscode-altimate-mcp-server)** extension. Make sure Altimate Workspaces is installed and active before invoking it.
+The **Change with Altimate Code** action opens a chat session through the **[Altimate Workspaces](https://marketplace.visualstudio.com/items?itemName=altimateai.vscode-altimate-mcp-server)** extension. Make sure Altimate Workspaces is installed and active before invoking it.
 ///
 
 ### Step 1: Trigger the operation
 
-Open a `.sql` (or `.jinja-sql`) file. Optionally select the portion you want to change. Right-click and choose **Altimate Code → Change with Altimate**.
+Open a `.sql` (or `.jinja-sql`) file. Optionally select the portion you want to change. Right-click and choose **Altimate Code → Change with Altimate Code**.
 
 ![Right-click Altimate Code → Change](images/startAltimateCodeChange.png)
 
 /// admonition | Where to find it
     type: tip
 
-The Altimate Code submenu shows four actions by default: **Explain**, **Optimize**, **Change**, and **Translate**. **Change with Altimate** is the third entry and only appears on `.sql` / `.jinja-sql` files.
+The Altimate Code submenu shows four actions by default: **Explain**, **Optimize**, **Change**, and **Translate**. **Change with Altimate Code** is the third entry and only appears on `.sql` / `.jinja-sql` files.
 ///
 
 ### Step 2: Describe the change

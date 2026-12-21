@@ -30,7 +30,7 @@ import {
   DBTTerminal,
   isInsidePackagesPath,
   readAndParseProjectConfig,
-  resolvePackagesInstallPath,
+  resolveProjectPathsFromConfig,
 } from "@altimateai/dbt-integration";
 import { isPathInside } from "../utils";
 import { getDbtIntegrationMode } from "./integrationMode";
@@ -445,15 +445,18 @@ export class DBTWorkspaceFolder implements Disposable {
       // during that window — so a watcher event arriving mid-initialization
       // must not depend on it. Reading the configured path back out of
       // `dbt_project.yml` is synchronous and closes that gap.
+      // `resolveProjectPathsFromConfig` parses the file as leniently as dbt
+      // does (duplicate keys: last wins; any number of aliases).
       return (
         project.getPackageInstallPath() ??
-        resolvePackagesInstallPath(project.projectRoot.fsPath)
+        resolveProjectPathsFromConfig(project.projectRoot.fsPath)
+          .packagesInstallPath
       );
     });
     // A project waiting in the start queue isn't registered yet, but a
     // `dbt deps` run meanwhile still writes into its packages path.
-    const waiting = [...this.waitingToStart].map((root) =>
-      resolvePackagesInstallPath(root),
+    const waiting = [...this.waitingToStart].map(
+      (root) => resolveProjectPathsFromConfig(root).packagesInstallPath,
     );
     return [...registered, ...waiting];
   }

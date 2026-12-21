@@ -1,3 +1,5 @@
 node_modules
 # Copied verbatim from shared sources; reformatting would make them diverge.
 .github/scripts/tests/slack-mrkdwn.cases.json
+# Note boxes need the indented `type:` line that Prettier strips, so they would render as text.
+documentation/docs/**/*.md

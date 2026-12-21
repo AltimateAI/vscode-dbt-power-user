@@ -131,7 +131,7 @@ Do NOT write anything to project files yet. Present the proposals and wait for m
               onClick={handleGenerateClick}
               color="secondary"
               className={classes.btnAddTest}
-              title={`Generate unit tests for ${title}`}
+              title={`Generate unit tests for ${title} with Altimate Code`}
             >
               <AddIcon />
             </IconButton>

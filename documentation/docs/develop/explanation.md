@@ -15,20 +15,20 @@ Altimate Code features (Explain, Optimize, Change, Translate, Review) open a cha
 
 You can get an explanation for the entire query or a selected portion. Select the code you want explained first (or leave nothing selected to explain the whole file), then trigger the action one of four ways.
 
-### 1. Right-click → Altimate Code → Explain with Altimate
+### 1. Right-click → Altimate Code → Explain with Altimate Code
 
-Open the right-click context menu on a `.sql` (or `.jinja-sql`) file, expand the **Altimate Code** submenu, and choose **Explain with Altimate**.
+Open the right-click context menu on a `.sql` (or `.jinja-sql`) file, expand the **Altimate Code** submenu, and choose **Explain with Altimate Code**.
 
 ![Right-click Altimate Code submenu](images/queryExplainRightClick.png)
 
 The default Altimate Code submenu shows four actions: **Explain**, **Optimize**, **Change**, and **Translate**. Two more appear conditionally:
 
-- **Ask Altimate About Selection** — visible only when text is selected.
-- **Review with Altimate** — visible only when the file has uncommitted git changes.
+- **Ask Altimate Code About Selection** — visible only when text is selected.
+- **Review with Altimate Code** — visible only when the file has uncommitted git changes.
 
 ### 2. Code lens at the top of the file
 
-A code-lens row appears above every SQL file. Click **✦ Explain** to start the same flow.
+A code-lens row appears above every SQL file. Click **✦ Explain with Altimate Code** to start the same flow.
 
 ![Explain code lens](images/queryExplainCodeLens.png)
 
@@ -40,7 +40,7 @@ The sparkle icon in the editor title bar opens an Altimate Code chat directly. F
 
 ### 4. Utilize SQL actions menu
 
-Press "SQL actions" button from the toolbar. It will open the "SQL actions" menu drawer, as shown below. Please select the "Explain query" action.<br>
+Press "SQL actions" button from the toolbar. It will open the "SQL actions" menu drawer, as shown below. Please select the "Explain query with Altimate Code" action.<br>
 
 ![sqlActions](images/queryExplainSQLActions.png) <br>
 

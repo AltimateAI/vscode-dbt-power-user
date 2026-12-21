@@ -58,7 +58,7 @@ Open the "SQL" tab inside the "Query Results" bottom panel and click the "Explai
 
 ## Profile this query
 
-Once a query returns results, a "Profile this query" button appears in the "Query Results" toolbar. Click it to start an [Altimate Code](../teammates/altimate-code.md) session that reviews your query for performance bottlenecks, data distribution issues and optimization opportunities.
+Once a query returns results, a "Profile with Altimate Code" button appears in the "Query Results" toolbar. Click it to start an [Altimate Code](../teammates/altimate-code.md) session that reviews your query for performance bottlenecks, data distribution issues and optimization opportunities.
 
 ![Profile this query](images/profileThisQuery.gif)
 

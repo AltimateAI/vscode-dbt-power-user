@@ -28,7 +28,7 @@ You can add default dbt tests: unique, not_null, accepted_values, relationship b
 
 You can also generate test code for custom tests based on `dbt_utils` and `dbt_expectations` packages.
 
-In the Documentation Editor, click the **(+)** sign next to the **Tests:** label and choose **custom tests**. Altimate Code opens in a side panel, asks any clarifying questions it needs, and writes the test (using `dbt_utils` / `dbt_expectations` if installed, or a custom macro otherwise).
+In the Documentation Editor, click the **(+)** sign next to the **Tests:** label and choose **Custom Test with Altimate Code**. Altimate Code opens in a side panel, asks any clarifying questions it needs, and writes the test (using `dbt_utils` / `dbt_expectations` if installed, or a custom macro otherwise).
 
 /// admonition | Requires the Altimate Workspaces extension
     type: info

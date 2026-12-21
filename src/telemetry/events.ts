@@ -102,6 +102,11 @@ export enum TelemetryEvents {
   // can be told apart.
   "WhatsNew/AnnouncementClicked" = "whats_new_announcement_clicked",
   "QueryPanel/OptimizeWarehouseClick" = "QueryPanel/OptimizeWarehouseClick",
+  // The Migrate to Dippr notice. The Altimate MCP server extension sends the
+  // same three events, with the same names and properties.
+  "DipprMigration/NoticeShown" = "DipprMigration/NoticeShown",
+  "DipprMigration/NoticeAnswered" = "DipprMigration/NoticeAnswered",
+  "DipprMigration/NoticeSkipped" = "DipprMigration/NoticeSkipped",
 }
 
 // Properties that describe the user's dbt setup. `DBTProject` sets them as

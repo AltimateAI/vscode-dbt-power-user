@@ -20,7 +20,7 @@ const HelpContent = (): JSX.Element => {
       </p>
       <div style={{ display: "flex", gap: "0.5rem", marginBottom: "0.75rem" }}>
         <Button color="primary" onClick={openChat}>
-          Open chat
+          Open Altimate Code chat
         </Button>
         <Button color="secondary" onClick={openDocs}>
           Learn More

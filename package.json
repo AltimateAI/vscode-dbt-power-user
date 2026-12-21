@@ -856,41 +856,41 @@
       {
         "command": "dbtPowerUser.askAltimateAboutSelection",
         "category": "Power User for dbt",
-        "title": "Ask Altimate About Selection"
+        "title": "Ask Altimate Code About Selection"
       },
       {
         "command": "dbtPowerUser.explainWithAltimate",
         "category": "Power User for dbt",
-        "title": "Explain with Altimate"
+        "title": "Explain with Altimate Code"
       },
       {
         "command": "dbtPowerUser.optimizeWithAltimate",
         "category": "Power User for dbt",
-        "title": "Optimize with Altimate"
+        "title": "Optimize with Altimate Code"
       },
       {
         "command": "dbtPowerUser.changeWithAltimate",
         "category": "Power User for dbt",
-        "title": "Change with Altimate"
+        "title": "Change with Altimate Code"
       },
       {
         "command": "dbtPowerUser.translateWithAltimate",
         "category": "Power User for dbt",
-        "title": "Translate with Altimate"
+        "title": "Translate with Altimate Code"
       },
       {
         "command": "dbtPowerUser.analyzeFileWithAltimate",
         "category": "Power User for dbt",
-        "title": "Analyze with Altimate"
+        "title": "Analyze with Altimate Code"
       },
       {
         "command": "dbtPowerUser.reviewCodeWithAltimate",
         "category": "Power User for dbt",
-        "title": "Review with Altimate"
+        "title": "Review with Altimate Code"
       },
       {
         "command": "dbtPowerUser.explainTestFailure",
-        "title": "Explain why this test failed",
+        "title": "Explain why this test failed with Altimate Code",
         "category": "Power User for dbt",
         "icon": "$(sparkle)"
       },

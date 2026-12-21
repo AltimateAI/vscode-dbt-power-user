@@ -48,7 +48,7 @@ export function generateHoverMarkdownString(
     }),
   );
   content.appendMarkdown(
-    `[$(sparkle) Explain transformation](command:altimate.openChat?${cmdArgs})`,
+    `[$(sparkle) Explain transformation with Altimate Code](command:altimate.openChat?${cmdArgs})`,
   );
   return content;
 }
@@ -123,7 +123,7 @@ export const generateMacroHoverMarkdown = (
     }),
   );
   content.appendMarkdown(
-    `[$(sparkle) Explain what this macro does](command:altimate.openChat?${explainArgs})\n\n`,
+    `[$(sparkle) Explain what this macro does with Altimate Code](command:altimate.openChat?${explainArgs})\n\n`,
   );
 
   const riskyArgs = encodeURIComponent(
@@ -134,7 +134,7 @@ export const generateMacroHoverMarkdown = (
     }),
   );
   content.appendMarkdown(
-    `[$(warning) Find risky usages](command:altimate.openChat?${riskyArgs})`,
+    `[$(warning) Find risky usages with Altimate Code](command:altimate.openChat?${riskyArgs})`,
   );
   return content;
 };
