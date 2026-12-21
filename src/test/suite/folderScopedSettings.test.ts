@@ -838,9 +838,19 @@ describe("reads in the extension pass the project, file or folder", () => {
     });
 
     postMessage.mockClear();
+    await load(DOCS_FOLDER);
+    await panel.updateDeferConfig("after-editor-change", update);
+    expect(postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        command: "renderDeferConfig",
+        args: expect.objectContaining({ projectPath: DBT_FOLDER }),
+      }),
+    );
+
+    postMessage.mockClear();
     applyDeferConfig.mockImplementation(() => load(DOCS_FOLDER));
     await panel.updateDeferConfig("switch", update);
-    expect(applyDeferConfig).toHaveBeenCalledTimes(2);
+    expect(applyDeferConfig).toHaveBeenCalledTimes(3);
     expect(postMessage).not.toHaveBeenCalledWith(
       expect.objectContaining({ command: "renderDeferConfig" }),
     );

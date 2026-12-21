@@ -204,6 +204,7 @@ export class InsightsPanel extends AltimateWebviewProvider {
         return;
       }
 
+      this.selectedDeferProject = params.projectRoot;
       const updateConfigs = params.config;
       const target = workspace.workspaceFolders
         ? ConfigurationTarget.WorkspaceFolder
