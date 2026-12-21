@@ -333,6 +333,73 @@ describe("NewLineagePanel", () => {
       );
     });
   });
+
+  describe("getStartingNode — missing manifest telemetry", () => {
+    const manifestEvent = {
+      event: {
+        nodeMetaMap: { lookupByBaseName: jest.fn().mockReturnValue(undefined) },
+        functionMetaMap: { get: jest.fn().mockReturnValue(undefined) },
+      },
+    };
+
+    beforeEach(() => {
+      (window as any).activeTextEditor = undefined;
+      (panel as any).getNoGraphState = jest.fn().mockReturnValue({});
+    });
+
+    it("logs once while a project has no manifest and resets when it appears", () => {
+      (panel as any).queryManifestService.getEventByCurrentProject = jest
+        .fn()
+        .mockReturnValue(undefined);
+
+      (panel as any).getStartingNode();
+      (panel as any).getStartingNode();
+      (panel as any).getStartingNode();
+
+      expect((panel as any).dbtTerminal.info).toHaveBeenCalledTimes(1);
+      expect((panel as any).dbtTerminal.info).toHaveBeenCalledWith(
+        "Lineage:getStartingNode",
+        "No event found",
+      );
+
+      // The manifest becomes available, so the next missing-manifest state is
+      // a new state change and should be reported once again.
+      (panel as any).queryManifestService.getEventByCurrentProject = jest
+        .fn()
+        .mockReturnValue(manifestEvent);
+      (panel as any).getStartingNode();
+
+      (panel as any).queryManifestService.getEventByCurrentProject = jest
+        .fn()
+        .mockReturnValue(undefined);
+      (panel as any).getStartingNode();
+      (panel as any).getStartingNode();
+
+      expect((panel as any).dbtTerminal.info).toHaveBeenCalledTimes(2);
+    });
+
+    it("logs separately for each project without a manifest", () => {
+      const getProject = jest
+        .fn()
+        .mockReturnValue({ projectRoot: { fsPath: "/ws/project-a" } });
+      (panel as any).queryManifestService.getProject = getProject;
+      (panel as any).queryManifestService.getEventByCurrentProject = jest
+        .fn()
+        .mockReturnValue(undefined);
+
+      (panel as any).getStartingNode();
+      (panel as any).getStartingNode();
+      expect((panel as any).dbtTerminal.info).toHaveBeenCalledTimes(1);
+
+      getProject.mockReturnValue({ projectRoot: { fsPath: "/ws/project-b" } });
+      (panel as any).getStartingNode();
+      (panel as any).getStartingNode();
+      expect((panel as any).dbtTerminal.info).toHaveBeenCalledTimes(2);
+
+      (panel as any).getStartingNode();
+      expect((panel as any).dbtTerminal.info).toHaveBeenCalledTimes(2);
+    });
+  });
 });
 
 describe("NewLineagePanel — source YAML rooting", () => {
