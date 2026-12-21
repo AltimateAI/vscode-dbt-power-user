@@ -35,11 +35,11 @@ The Altimate Code submenu shows four default actions: **Explain**, **Optimize**,
 
 A two-step quick pick appears in VS Code:
 
-1. **Translate SQL — Step 1 of 2** — pick the **source dialect** (the current dialect of the SQL in the file).
+1. **Translate SQL with Altimate Code — Step 1 of 2** — pick the **source dialect** (the current dialect of the SQL in the file).
 
    ![Translate source prompt](images/translateSourcePrompt.png)
 
-2. **Translate SQL — Step 2 of 2** — pick the **target dialect** (the dialect you want to translate to). The adapter type of your current dbt project is bubbled to the top of the list and marked "current project" — you can pick it or choose any other dialect.
+2. **Translate SQL with Altimate Code — Step 2 of 2** — pick the **target dialect** (the dialect you want to translate to). The adapter type of your current dbt project is bubbled to the top of the list and marked "current project" — you can pick it or choose any other dialect.
 
    ![Translate target prompt](images/translateTargetPrompt.png)
 
