@@ -1,6 +1,3 @@
-import { IncomingMessageProps } from "@modules/app/types";
-import { panelLogger } from "@modules/logger";
-import PreviewFeatureIcon from "@modules/previewFeature/PreviewFeatureIcon";
 import {
   Card,
   CardBody,
@@ -14,14 +11,17 @@ import {
 } from "@uicore";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { executeRequestInSync } from "../app/requestExecutor";
-import { ManifestPathType } from "./constants";
 import classes from "./defer.module.scss";
-import { ManifestSelection } from "./ManifestSelection";
+import { IncomingMessageProps } from "@modules/app/types";
 import {
   DbtIntegrationMode,
   DbtProject,
   DeferToProductionProps,
 } from "./types";
+import { ManifestPathType } from "./constants";
+import { ManifestSelection } from "./ManifestSelection";
+import { panelLogger } from "@modules/logger";
+import PreviewFeatureIcon from "@modules/previewFeature/PreviewFeatureIcon";
 
 const DefaultDeferState = {
   deferToProduction: false,
@@ -261,15 +261,15 @@ const DeferToProduction = (): JSX.Element => {
               {dbtIntegrationMode !== DbtIntegrationMode.CLOUD ? (
                 <>
                   <ManifestSelection
-                    fetchingProjectIntegrations={fetchingProjectIntegrations}
-                    dbtProjectRoot={dbtProjectRoot}
-                    manifestPathForDeferral={manifestPathForDeferral}
-                    manifestPathType={manifestPathType}
-                    projectIntegrations={projectIntegrations}
-                    dbtCoreIntegrationId={dbtCoreIntegrationId}
-                    setDeferState={setDeferState}
-                    setProjectIntegrations={setProjectIntegrations}
-                  />
+                      fetchingProjectIntegrations={fetchingProjectIntegrations}
+                      dbtProjectRoot={dbtProjectRoot}
+                      manifestPathForDeferral={manifestPathForDeferral}
+                      manifestPathType={manifestPathType}
+                      projectIntegrations={projectIntegrations}
+                      dbtCoreIntegrationId={dbtCoreIntegrationId}
+                      setDeferState={setDeferState}
+                      setProjectIntegrations={setProjectIntegrations}
+                    />
                 </>
               ) : null}
               <FormGroup switch className={classes.formSwitch}>
