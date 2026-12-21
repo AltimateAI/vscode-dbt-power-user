@@ -1,5 +1,7 @@
 import { readFileSync, statSync } from "fs";
 import {
+  CancellationError,
+  CancellationToken,
   Disposable,
   Event,
   EventEmitter,
@@ -15,6 +17,8 @@ import { DBTProjectContainer } from "../dbt_client/dbtProjectContainer";
 import { TelemetryService } from "../telemetry";
 import path = require("path");
 
+const TROUBLESHOOTING_URL = "https://docs.myaltimate.com/troubleshooting/";
+
 export class SqlPreviewContentProvider
   implements TextDocumentContentProvider, Disposable
 {
@@ -22,6 +26,8 @@ export class SqlPreviewContentProvider
 
   private _onDidChange = new EventEmitter<Uri>();
   private compilationDocs = new Map<string, Uri>();
+  private openingPreviews = new Map<string, Disposable>();
+  private refreshOnOpen = new Set<string>();
   private subscriptions: Disposable[] = [];
   private debounceTimers: Map<string, NodeJS.Timeout> = new Map();
   /**
@@ -64,6 +70,43 @@ export class SqlPreviewContentProvider
       }),
     );
 
+    // VS Code ignores changes between requesting the initial content and
+    // opening the document. Deliver a registration in that gap on open.
+    this.subscriptions.push(
+      workspace.onDidOpenTextDocument(({ uri }) => {
+        const key = uri.toString();
+        this.openingPreviews.get(key)?.dispose();
+        this.openingPreviews.delete(key);
+        if (this.refreshOnOpen.delete(key)) {
+          this._onDidChange.fire(uri);
+        }
+      }),
+      this.dbtProjectContainer.onProjectRegisteredUnregistered(
+        ({ registered, root }) => {
+          if (!registered) {
+            return;
+          }
+          const matches = (uri: Uri) =>
+            this.dbtProjectContainer.findDBTProject(Uri.file(uri.fsPath))
+              ?.projectRoot === root;
+          const opening = new Map(this.compilationDocs);
+          for (const { uri } of workspace.textDocuments) {
+            if (uri.scheme === SqlPreviewContentProvider.SCHEME) {
+              opening.delete(uri.toString());
+              if (matches(uri)) {
+                this._onDidChange.fire(uri);
+              }
+            }
+          }
+          for (const [key, uri] of opening) {
+            if (matches(uri)) {
+              this.refreshOnOpen.add(key);
+            }
+          }
+        },
+      ),
+    );
+
     // A preview that fell back to the editor text because the manifest had not
     // caught up with the file is out of date as soon as it has: the node is
     // available now and carries the identity the editor text cannot. Nothing
@@ -91,21 +134,30 @@ export class SqlPreviewContentProvider
 
         // Remove documents that are no longer visible
         for (const [uriString] of this.compilationDocs.entries()) {
-          if (!visiblePreviewUris.has(uriString)) {
-            this.compilationDocs.delete(uriString);
-            this.requested.delete(uriString);
-            const timer = this.debounceTimers.get(uriString);
-            if (timer) {
-              clearTimeout(timer);
-              this.debounceTimers.delete(uriString);
-            }
+          if (
+            !this.openingPreviews.has(uriString) &&
+            !visiblePreviewUris.has(uriString)
+          ) {
+            this.removePreview(uriString);
           }
         }
       }),
     );
   }
 
+  private removePreview(key: string): void {
+    this.refreshOnOpen.delete(key);
+    this.compilationDocs.delete(key);
+    this.requested.delete(key);
+    clearTimeout(this.debounceTimers.get(key));
+    this.debounceTimers.delete(key);
+  }
+
   dispose(): void {
+    for (const opening of this.openingPreviews.values()) {
+      opening.dispose();
+    }
+    this.openingPreviews.clear();
     this._onDidChange.dispose();
     for (const subscription of this.subscriptions) {
       subscription.dispose();
@@ -120,17 +172,34 @@ export class SqlPreviewContentProvider
     return this._onDidChange.event;
   }
 
-  provideTextDocumentContent(uri: Uri): string | Thenable<string> {
+  provideTextDocumentContent(
+    uri: Uri,
+    token: CancellationToken,
+  ): string | Thenable<string> {
+    if (token.isCancellationRequested) {
+      throw new CancellationError();
+    }
     const uriString = uri.toString();
     // Track this preview document for change detection
     this.compilationDocs.set(uriString, uri);
+    if (
+      !workspace.textDocuments.some((doc) => doc.uri.toString() === uriString)
+    ) {
+      this.openingPreviews.get(uriString)?.dispose();
+      const cancellation = token.onCancellationRequested(() => {
+        cancellation.dispose();
+        this.openingPreviews.delete(uriString);
+        this.removePreview(uriString);
+      });
+      this.openingPreviews.set(uriString, cancellation);
+    }
     return window.withProgress(
       {
         location: ProgressLocation.Notification,
         title: "Compiling dbt model...",
         cancellable: false,
       },
-      async () => await this.requestCompilation(uri),
+      async () => await this.requestCompilation(uri, token),
     );
   }
 
@@ -214,7 +283,7 @@ export class SqlPreviewContentProvider
     );
   }
 
-  private async requestCompilation(uri: Uri) {
+  private async requestCompilation(uri: Uri, token: CancellationToken) {
     const uriString = uri.toString();
     try {
       const fsPath = uri.fsPath;
@@ -229,10 +298,13 @@ export class SqlPreviewContentProvider
       const project = this.dbtProjectContainer.findDBTProject(Uri.file(fsPath));
       if (project === undefined) {
         this.telemetry.sendTelemetryError("sqlPreviewNotLoadingError");
-        return "Still loading dbt project, please try again later...";
+        return `No dbt project is loaded for this file.\n${TROUBLESHOOTING_URL}`;
       }
       this.telemetry.sendTelemetryEvent("requestCompilation");
       await project.refreshProjectConfig();
+      if (token.isCancellationRequested) {
+        throw new CancellationError();
+      }
       // A file the manifest already describes compiles as the node it actually
       // is, so identity-dependent Jinja resolves. Anything else still compiles
       // as written — see `previewCanUseNode`.
@@ -254,6 +326,9 @@ export class SqlPreviewContentProvider
       }
       return await project.compileQueryForPreview(query, modelName, useNode);
     } catch (error: any) {
+      if (error instanceof CancellationError) {
+        throw error;
+      }
       const errorMessage = (error as Error).message;
       window.showErrorMessage(`Error while compiling: ${errorMessage}`);
       return errorMessage;

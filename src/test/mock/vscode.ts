@@ -205,6 +205,7 @@ export const workspace = {
   }),
   workspaceFolders: [],
   textDocuments: [] as any[],
+  onDidOpenTextDocument: jest.fn().mockReturnValue({ dispose: jest.fn() }),
   notebookDocuments: [] as any[],
   onDidChangeTextDocument: jest.fn().mockReturnValue({ dispose: jest.fn() }),
   onWillSaveTextDocument: jest.fn().mockReturnValue({ dispose: jest.fn() }),
@@ -284,6 +285,8 @@ export const RelativePattern = jest.fn();
 export const ViewColumn = {};
 export const Disposable = Object.assign(jest.fn(), { from: jest.fn() });
 export const Event = jest.fn();
+
+export class CancellationError extends Error {}
 
 export const CancellationTokenSource = jest.fn().mockImplementation(() => ({
   token: {
