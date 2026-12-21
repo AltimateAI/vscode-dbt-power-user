@@ -37,7 +37,6 @@ const harness = (nodes: unknown[] = []) => {
   const globalState = new Map<string, unknown>();
   const workspaceState = new Map<string, unknown>();
   const openAltimateCode: AnyMock = jest.fn(async () => undefined);
-  const isInstalled: AnyMock = jest.fn(async () => true);
   const sendTelemetryEvent: AnyMock = jest.fn();
   const editor = { document: { uri: "doc" } };
 
@@ -62,7 +61,6 @@ const harness = (nodes: unknown[] = []) => {
       }),
     },
     altimateConnectService: { openAltimateCode },
-    altimateCodeChatService: { isInstalled },
     telemetry: { sendTelemetryEvent },
     dbtTerminal: { debug: jest.fn(), error: jest.fn() },
   });
@@ -82,7 +80,6 @@ const harness = (nodes: unknown[] = []) => {
     workspaceState,
     dispose,
     openAltimateCode,
-    isInstalled,
     editor,
     panel,
     sendTelemetryEvent,
@@ -116,27 +113,6 @@ describe("OnboardingPanel Get Started", () => {
     await h.handle("getFirstModel", { projectRoot: PROJECT_ROOT });
 
     expect(h.lastBody()).toEqual({ fileName: "dim_users.sql" });
-  });
-
-  it.each([true, false, undefined])(
-    "tells the page whether Altimate Code is installed (%s)",
-    async (installed) => {
-      const h = harness();
-      h.isInstalled.mockResolvedValue(installed);
-
-      await h.handle("getAltimateCodeInstalled");
-
-      expect(h.lastBody()).toEqual({ installed });
-    },
-  );
-
-  it("says nothing about the install when it can't be checked", async () => {
-    const h = harness();
-    h.isInstalled.mockRejectedValue(new Error("activation failed"));
-
-    await h.handle("getAltimateCodeInstalled");
-
-    expect(h.lastBody()).toEqual({ installed: undefined });
   });
 
   it("opens the model with Altimate Code beside it and finishes", async () => {

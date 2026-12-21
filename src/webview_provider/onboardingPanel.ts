@@ -901,17 +901,6 @@ export class OnboardingPanel extends AltimateWebviewProvider {
         });
         break;
       }
-      case "getAltimateCodeInstalled": {
-        const installed = await this.altimateCodeChatService
-          .isInstalled()
-          .catch(() => undefined);
-        this.sendResponseToWebview({
-          command: "response",
-          syncRequestId,
-          data: { installed },
-        });
-        break;
-      }
       case "openFirstModel":
         try {
           const { projectRoot, action } = message as HandleCommandProps & {

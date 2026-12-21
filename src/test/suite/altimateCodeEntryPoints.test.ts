@@ -1,8 +1,7 @@
 import { beforeEach, describe, expect, it, jest } from "@jest/globals";
 import { readFileSync } from "fs";
 import * as path from "path";
-import { extensions, window } from "vscode";
-import { AltimateCodeChatService } from "../../services/altimateCodeChatService";
+import { window } from "vscode";
 import { NewDocsGenPanel } from "../../webview_provider/newDocsGenPanel";
 
 type AnyMock = jest.Mock<any>;
@@ -25,36 +24,6 @@ describe("commands that open Altimate Code", () => {
     expect(titles.filter((t: string) => !t.includes("Altimate Code"))).toEqual(
       [],
     );
-  });
-});
-
-describe("AltimateCodeChatService.isInstalled", () => {
-  const service = Object.create(
-    AltimateCodeChatService.prototype,
-  ) as AltimateCodeChatService;
-  const withExtension = (extension: unknown) => {
-    (extensions as any).getExtension = jest.fn(() => extension);
-  };
-
-  it("asks the chat extension, activating it first", async () => {
-    const extension = {
-      isActive: false,
-      exports: undefined as unknown,
-      activate: jest.fn(async () => {
-        extension.exports = { chat: { isInstalled: async () => false } };
-      }),
-    };
-    withExtension(extension);
-
-    expect(await service.isInstalled()).toBe(false);
-    expect(extension.activate).toHaveBeenCalledTimes(1);
-  });
-
-  it("is undefined when the extension is missing or too old to say", async () => {
-    withExtension(undefined);
-    expect(await service.isInstalled()).toBeUndefined();
-    withExtension({ isActive: true, exports: { chat: {} } });
-    expect(await service.isInstalled()).toBeUndefined();
   });
 });
 
