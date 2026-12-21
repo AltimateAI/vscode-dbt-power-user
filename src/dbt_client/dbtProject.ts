@@ -3030,17 +3030,24 @@ export class DBTProject implements Disposable {
       warnings.delete(root);
       return;
     }
-    const resolved =
+    const deferConfig = new DeferConfig(
+      config.deferToProduction,
+      config.favorState,
       config.manifestPathForDeferral &&
-      resolveSettingsVariables(
-        config.manifestPathForDeferral,
-        this.projectRoot,
-      );
+        resolveSettingsVariables(
+          config.manifestPathForDeferral,
+          this.projectRoot,
+        ),
+      config.manifestPathType,
+      config.dbtCoreIntegrationId,
+    );
     if (
       config.deferToProduction &&
       config.manifestPathType !== ManifestPathType.REMOTE &&
       ["core", "corecommand", "fusion"].includes(this.dbtIntegrationMode)
     ) {
+      deferConfig.manifestPathType = ManifestPathType.LOCAL;
+      const resolved = deferConfig.manifestPathForDeferral;
       const target = resolved && path.resolve(root, resolved);
       const name = target && path.basename(target);
       let manifest = target;
@@ -3056,24 +3063,14 @@ export class DBTProject implements Disposable {
         if (manifest && statSync(manifest).isFile()) {
           accessSync(manifest, constants.R_OK);
           warnings.delete(root);
-          return new DeferConfig(
-            true,
-            config.favorState,
-            directory,
-            ManifestPathType.LOCAL,
-            config.dbtCoreIntegrationId,
-          );
+          deferConfig.manifestPathForDeferral = directory;
+          return deferConfig;
         }
       } catch {
         // Missing and inaccessible manifests both disable deferral.
       }
-      this.invalidDeferConfig = new DeferConfig(
-        false,
-        config.favorState,
-        resolved,
-        ManifestPathType.LOCAL,
-        config.dbtCoreIntegrationId,
-      );
+      deferConfig.deferToProduction = false;
+      this.invalidDeferConfig = deferConfig;
       const relative = resolved && !path.isAbsolute(resolved);
       const reason = manifest
         ? `Cannot read ${manifest}${relative ? " (resolved from the project root)" : ""}`
@@ -3084,30 +3081,12 @@ export class DBTProject implements Disposable {
           "deferralDisabledInvalidConfig",
           "Defer to production is off: invalid local manifest path",
         );
-        window
-          .showWarningMessage(
-            `Defer to production is off. ${reason}.`,
-            "Open deferral settings",
-          )
-          .then((choice) => {
-            if (choice) {
-              commands.executeCommand(
-                "dbtPowerUser.openInsights",
-                this.projectRoot,
-              );
-            }
-          });
+        window.showWarningMessage(`Defer to production is off. ${reason}.`);
       }
       return;
     }
     warnings.delete(root);
-    return new DeferConfig(
-      config.deferToProduction,
-      config.favorState,
-      resolved,
-      config.manifestPathType,
-      config.dbtCoreIntegrationId,
-    );
+    return deferConfig;
   }
 
   getDeferConfig(): DeferConfig {
