@@ -1371,7 +1371,7 @@ export class VSCodeCommands implements Disposable {
           ];
 
           const sourceDialect = await window.showQuickPick(SQL_DIALECTS, {
-            title: "Translate SQL — Step 1 of 2",
+            title: "Translate SQL with Altimate Code — Step 1 of 2",
             placeHolder: "Select source dialect",
           });
           if (!sourceDialect) {
@@ -1404,7 +1404,7 @@ export class VSCodeCommands implements Disposable {
           }
 
           const targetPick = await window.showQuickPick(targetItems, {
-            title: "Translate SQL — Step 2 of 2",
+            title: "Translate SQL with Altimate Code — Step 2 of 2",
             placeHolder: "Select target dialect",
           });
           if (!targetPick) {

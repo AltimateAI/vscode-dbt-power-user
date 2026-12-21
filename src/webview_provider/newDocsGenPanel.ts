@@ -1,6 +1,5 @@
 import { DBTTerminal, TestMetaData } from "@altimateai/dbt-integration";
 import { existsSync, readFileSync } from "fs";
-import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { inject } from "inversify";
 import {
   CancellationToken,
@@ -10,6 +9,7 @@ import {
   window,
   workspace,
 } from "vscode";
+import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { AltimateRequest } from "../altimate";
 import { ConversationProvider } from "../comment_provider/conversationProvider";
 import { DBTProjectContainer } from "../dbt_client/dbtProjectContainer";
@@ -349,9 +349,26 @@ export class NewDocsGenPanel
         );
         break;
 
+      case "openAltimateCodeChatForDocReview": {
+        // Sent when generating docs fails, not by a click, so ask before
+        // opening the chat: opening it can install Altimate Code.
+        const clicked = await window.showErrorMessage(
+          "Could not generate documentation.",
+          "Fix with Altimate Code",
+        );
+        if (clicked !== "Fix with Altimate Code") {
+          break;
+        }
+        await this.altimateCodeChatService.openChat({
+          initialMessage: args.initialMessage as string,
+          title: args.title as string,
+          beside: true,
+        });
+        break;
+      }
+
       case "openAltimateCodeChatForUnitTest":
       case "openAltimateCodeChatForCustomTest":
-      case "openAltimateCodeChatForDocReview":
         await this.altimateCodeChatService.openChat({
           initialMessage: args.initialMessage as string,
           title: args.title as string,

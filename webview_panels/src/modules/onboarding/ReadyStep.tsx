@@ -28,12 +28,20 @@ const ReadyStep = ({
 }: ReadyStepProps): JSX.Element => {
   const [modelFile, setModelFile] = useState<string | null>();
   const [error, setError] = useState<string>();
+  // Undefined until known, or when the chat extension is too old to say.
+  const [codeInstalled, setCodeInstalled] = useState<boolean>();
 
   useEffect(() => {
     void request<{ fileName: string } | null>("getFirstModel", {
       projectRoot: project.projectRoot,
     }).then((model) => setModelFile(model?.fileName ?? null));
   }, [project.projectRoot]);
+
+  useEffect(() => {
+    void request<{ installed?: boolean }>("getAltimateCodeInstalled").then(
+      (result) => setCodeInstalled(result?.installed),
+    );
+  }, []);
 
   const open = (action: OpenAction) => {
     setError(undefined);
@@ -71,17 +79,32 @@ const ReadyStep = ({
         </span>
       </div>
       <div className={classes.statusRow}>
-        <StatusIcon status="ok" />
+        <StatusIcon status={codeInstalled ? "ok" : "pending"} />
         <div className={classes.checkBody}>
           <span className={classes.checkTitle}>Altimate Code</span>
-          <span className={[classes.checkDetail, classes.detailOk].join(" ")}>
-            {instance ? `instance ${instance} · runs locally` : "runs locally"}
+          <span
+            className={[
+              classes.checkDetail,
+              codeInstalled ? classes.detailOk : "",
+            ].join(" ")}
+          >
+            {codeInstalled === false
+              ? "optional AI agent · not installed · about 100 MB from GitHub if you choose it"
+              : [
+                  "optional AI agent",
+                  instance && `instance ${instance}`,
+                  "runs locally",
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
           </span>
         </div>
-        <span className={classes.statusChip}>
-          <span className={classes.statusDot} />
-          connected
-        </span>
+        {codeInstalled && (
+          <span className={classes.statusChip}>
+            <span className={classes.statusDot} />
+            connected
+          </span>
+        )}
       </div>
       <div className={classes.statusRow}>
         <StatusIcon status={workspaceLinked ? "ok" : "pending"} />
@@ -117,20 +140,12 @@ const ReadyStep = ({
             </span>
             <span className={classes.accountDesc}>
               {modelFile === null
-                ? "This project has no SQL models yet. Add one to try Altimate Code on it."
-                : `Opens ${modelLabel} with Altimate Code beside it, ready for your first question.`}
+                ? "This project has no SQL models yet. Add one to try this."
+                : `Open ${modelLabel} with the Altimate Code AI chat beside it, or with its lineage and no AI.`}
             </span>
             {modelFile && (
               <span className={classes.accountMeta}>
-                Not ready for AI yet?{" "}
-                <button
-                  type="button"
-                  className={classes.inlineLink}
-                  onClick={() => open("lineage")}
-                >
-                  See its lineage
-                </button>{" "}
-                ·{" "}
+                Also without AI:{" "}
                 <button
                   type="button"
                   className={classes.inlineLink}
@@ -148,16 +163,28 @@ const ReadyStep = ({
               </span>
             )}
           </div>
-          <button
-            type="button"
-            className={[classes.btn, classes.btnNav, classes.btnOrange].join(
-              " ",
-            )}
-            disabled={!modelFile}
-            onClick={() => open("chat")}
-          >
-            Open {modelLabel}
-          </button>
+          <div className={classes.tryActions}>
+            <button
+              type="button"
+              className={[classes.btn, classes.btnNav, classes.btnOrange].join(
+                " ",
+              )}
+              disabled={!modelFile}
+              onClick={() => open("chat")}
+            >
+              Open {modelLabel} with Altimate Code (AI)
+            </button>
+            <button
+              type="button"
+              className={[classes.btn, classes.btnNav, classes.btnOrange].join(
+                " ",
+              )}
+              disabled={!modelFile}
+              onClick={() => open("lineage")}
+            >
+              Open {modelLabel} with its lineage
+            </button>
+          </div>
         </div>
         <span className={classes.accountMeta}>
           Want to look around first?{" "}

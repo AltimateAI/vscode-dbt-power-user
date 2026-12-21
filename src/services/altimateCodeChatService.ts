@@ -42,6 +42,23 @@ export class AltimateCodeChatService implements Disposable {
     return true;
   }
 
+  /**
+   * Whether Altimate Code is installed, as the Datamates extension resolves
+   * it. Undefined when that extension is too old to say.
+   */
+  async isInstalled(): Promise<boolean | undefined> {
+    const altimateExt = extensions.getExtension(
+      "altimateai.vscode-altimate-mcp-server",
+    );
+    if (!altimateExt) {
+      return undefined;
+    }
+    if (!altimateExt.isActive) {
+      await altimateExt.activate();
+    }
+    return altimateExt.exports?.chat?.isInstalled?.();
+  }
+
   getEditorContext(): {
     code: string;
     relativePath: string;

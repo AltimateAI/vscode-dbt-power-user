@@ -372,7 +372,7 @@ export class YamlModelHoverProvider implements HoverProvider, Disposable {
       }),
     );
     content.appendMarkdown(
-      `[$(pencil) Suggest description](command:altimate.openChat?${suggestDescArgs})\n\n`,
+      `[$(pencil) Suggest description with Altimate Code](command:altimate.openChat?${suggestDescArgs})\n\n`,
     );
 
     const suggestTestsArgs = encodeURIComponent(
@@ -383,7 +383,7 @@ export class YamlModelHoverProvider implements HoverProvider, Disposable {
       }),
     );
     content.appendMarkdown(
-      `[$(beaker) Suggest tests](command:altimate.openChat?${suggestTestsArgs})`,
+      `[$(beaker) Suggest tests with Altimate Code](command:altimate.openChat?${suggestTestsArgs})`,
     );
 
     return new Hover(content);

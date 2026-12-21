@@ -116,23 +116,23 @@ Features are grouped by what each tier requires:
 - **Free with Altimate key** — needs an Altimate API key but no AI credits.
 - **AI-powered** — uses AI.
 
-| Local-only (no key) | Free with Altimate key | AI-powered |
-|---|---|---|
-| [Autocomplete code](develop/autocomplete) | [Sign in with Altimate](setup/installation) | [Documentation Generation AI](document/generatedoc) |
-| [Compiled SQL preview](develop/compiledCode) | [User-level collaboration](govern/collaboration/#code-collaboration-workflow) | [Tests Generation AI](test/writetests) |
-| [Click to Run Models](develop/clicktorun) | [Defer to prod](test/defertoprod) | [Query Explanation AI](develop/explanation) |
-| [Run tests](test/runtests) | [Project Governance (VS Code)](govern/governance) | [Optimize SQL with Altimate](develop/optimize) |
-| [Auto-gen dbt from source](develop/genmodelSource) | [Project Governance (CI/CD)](govern/governance) | [Query Translation AI](develop/translateSQL) |
-| [Preview query results](test/queryResults) | [Project Governance (SaaS UI)](govern/governance) | [Auto-gen dbt from SQL](develop/genmodelSQL) |
-| [Run ad hoc query](test/adhocquery) | [SQL Visualizer](test/sqlvisualizer) | [Chat about model / column](test/lineage) |
-| [Download CSV / Copy as JSON](test/queryResults/#downloading-and-copying-query-results) | [Data Lineage: Column Level](test/lineage/#column-lineage) | [Coach & Personalize AI Teammates](teammates/coach) |
-| [SQL validation without execution](test/sqlvalidation) | [Data Lineage Export](govern/collaboration) | Add Governance checks in natural language |
-| [Data Lineage: Model Level](test/lineage/#model-lineage) | [Data Lineage SaaS UI](govern/collaboration) | [Altimate Code — anywhere it is used](teammates/altimate-code) |
-| [CTE Profiler](test/runctes) | [dbt Docs SaaS UI](discover/viewlineage) | — |
-| [BigQuery cost estimator](test/bigquerycost) | [Code Collaboration](govern/collaboration) | — |
-| [Query History tree](govern/querybookmarks/#execute-query-from-history) | [Documentation Collaboration](govern/collaboration) | — |
-| [Native dbt Docs viewer](discover/viewdocs/#native-dbt-docs-viewer-is-present-in-power-user-extension-as-well) | [Query History & Bookmarks](govern/querybookmarks) | — |
-| [Setup wizard, Diagnostics, utility commands](setup/installation) | [Query Sharing](govern/querybookmarks) | — |
+| Local-only (no key)                                                                                            | Free with Altimate key                                                        | AI-powered                                                     |
+| -------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| [Autocomplete code](develop/autocomplete)                                                                      | [Sign in with Altimate](setup/installation)                                   | [Documentation Generation AI](document/generatedoc)            |
+| [Compiled SQL preview](develop/compiledCode)                                                                   | [User-level collaboration](govern/collaboration/#code-collaboration-workflow) | [Tests Generation AI](test/writetests)                         |
+| [Click to Run Models](develop/clicktorun)                                                                      | [Defer to prod](test/defertoprod)                                             | [Query Explanation AI](develop/explanation)                    |
+| [Run tests](test/runtests)                                                                                     | [Project Governance (VS Code)](govern/governance)                             | [Optimize SQL with Altimate Code](develop/optimize)            |
+| [Auto-gen dbt from source](develop/genmodelSource)                                                             | [Project Governance (CI/CD)](govern/governance)                               | [Query Translation AI](develop/translateSQL)                   |
+| [Preview query results](test/queryResults)                                                                     | [Project Governance (SaaS UI)](govern/governance)                             | [Auto-gen dbt from SQL](develop/genmodelSQL)                   |
+| [Run ad hoc query](test/adhocquery)                                                                            | [SQL Visualizer](test/sqlvisualizer)                                          | [Chat about model / column](test/lineage)                      |
+| [Download CSV / Copy as JSON](test/queryResults/#downloading-and-copying-query-results)                        | [Data Lineage: Column Level](test/lineage/#column-lineage)                    | [Coach & Personalize AI Teammates](teammates/coach)            |
+| [SQL validation without execution](test/sqlvalidation)                                                         | [Data Lineage Export](govern/collaboration)                                   | Add Governance checks in natural language                      |
+| [Data Lineage: Model Level](test/lineage/#model-lineage)                                                       | [Data Lineage SaaS UI](govern/collaboration)                                  | [Altimate Code — anywhere it is used](teammates/altimate-code) |
+| [CTE Profiler](test/runctes)                                                                                   | [dbt Docs SaaS UI](discover/viewlineage)                                      | —                                                              |
+| [BigQuery cost estimator](test/bigquerycost)                                                                   | [Code Collaboration](govern/collaboration)                                    | —                                                              |
+| [Query History tree](govern/querybookmarks/#execute-query-from-history)                                        | [Documentation Collaboration](govern/collaboration)                           | —                                                              |
+| [Native dbt Docs viewer](discover/viewdocs/#native-dbt-docs-viewer-is-present-in-power-user-extension-as-well) | [Query History & Bookmarks](govern/querybookmarks)                            | —                                                              |
+| [Setup wizard, Diagnostics, utility commands](setup/installation)                                              | [Query Sharing](govern/querybookmarks)                                        | —                                                              |
 
 ## Other Altimate products
 

@@ -199,14 +199,14 @@ export class SqlActionsCodeLensProvider
         arguments: [],
       }),
       new CodeLens(new Range(0, 0, 0, 0), {
-        title: "$(sparkle) Explain",
-        tooltip: "Explain this code with Altimate",
+        title: "$(sparkle) Explain with Altimate Code",
+        tooltip: "Explain this code with Altimate Code",
         command: "dbtPowerUser.explainWithAltimate",
         arguments: [],
       }),
       new CodeLens(new Range(0, 0, 0, 0), {
-        title: "$(zap) Optimize",
-        tooltip: "Optimize this SQL with Altimate",
+        title: "$(zap) Optimize with Altimate Code",
+        tooltip: "Optimize this SQL with Altimate Code",
         command: "dbtPowerUser.optimizeWithAltimate",
         arguments: [],
       }),
@@ -221,8 +221,8 @@ export class SqlActionsCodeLensProvider
     if (this.changedFiles.has(document.uri.fsPath)) {
       codeLenses.push(
         new CodeLens(new Range(0, 0, 0, 0), {
-          title: "$(sparkle) Review",
-          tooltip: "Review code changes with Altimate",
+          title: "$(sparkle) Review with Altimate Code",
+          tooltip: "Review code changes with Altimate Code",
           command: "dbtPowerUser.reviewCodeWithAltimate",
           arguments: [document.uri],
         }),
@@ -297,8 +297,8 @@ export class SqlActionsCodeLensProvider
     if (this.changedFiles.has(document.uri.fsPath)) {
       codeLenses.unshift(
         new CodeLens(new Range(0, 0, 0, 0), {
-          title: "$(sparkle) Review",
-          tooltip: "Review code changes with Altimate",
+          title: "$(sparkle) Review with Altimate Code",
+          tooltip: "Review code changes with Altimate Code",
           command: "dbtPowerUser.reviewCodeWithAltimate",
           arguments: [document.uri],
         }),

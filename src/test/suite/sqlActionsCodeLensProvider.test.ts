@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
+import { afterEach, describe, expect, it } from "@jest/globals";
 import { CodeLens, extensions } from "vscode";
 import { SqlActionsCodeLensProvider } from "../../code_lens_provider/sqlActionsCodeLensProvider";
 
@@ -83,7 +83,14 @@ describe("SqlActionsCodeLensProvider git watching", () => {
 
     const titles = titlesOf(lenses);
     // Base lenses still returned; Review lens absent (no git state available).
-    expect(titles).toEqual(expect.arrayContaining(["$(play) Execute Query"]));
+    expect(titles).toEqual(
+      expect.arrayContaining([
+        "$(play) Execute Query",
+        // These open the chat, which can install Altimate Code, so they name it.
+        "$(sparkle) Explain with Altimate Code",
+        "$(zap) Optimize with Altimate Code",
+      ]),
+    );
     expect(titles.some((t) => t?.includes("Review"))).toBe(false);
   });
 
@@ -96,7 +103,7 @@ describe("SqlActionsCodeLensProvider git watching", () => {
       makeDoc("/repo/models/customers.sql"),
       token,
     );
-    expect(titlesOf(lenses)).toContain("$(sparkle) Review");
+    expect(titlesOf(lenses)).toContain("$(sparkle) Review with Altimate Code");
   });
 
   it("omits the Review lens for a file with no git changes", () => {

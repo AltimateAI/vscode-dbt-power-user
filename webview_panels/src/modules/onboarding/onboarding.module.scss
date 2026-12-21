@@ -1058,6 +1058,16 @@
   flex-wrap: wrap;
 }
 
+.tryActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+
+  .btn {
+    flex: 1 1 auto;
+  }
+}
+
 .inlineLink {
   background: none;
   border: 0;

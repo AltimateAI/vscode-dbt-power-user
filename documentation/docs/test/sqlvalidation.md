@@ -26,7 +26,7 @@ In addition to the SQL checks above, the four pre-execution paths that previousl
 | Parent graph entry missing                   | _Could not find model graph entry…_         |
 | SQL compilation failed (broken `ref()` etc.) | _Unable to compile SQL for model `X`…_      |
 
-After Validate SQL writes diagnostics to the Problems panel, an error notification with a **Fix this SQL** button also appears. The prompt sent to Altimate Code contains the compiled SQL plus the validation errors.
+After Validate SQL writes diagnostics to the Problems panel, an error notification with a **Fix with Altimate Code** button also appears. The prompt sent to Altimate Code contains the compiled SQL plus the validation errors.
 
 /// admonition | See also: Problems panel quick fix
 type: tip

@@ -6,7 +6,7 @@ description: "Get AI-generated explanations of any dbt model or SQL query in pla
 Query explanation is invaluable to understanding a complex piece of dbt or SQL code (especially written by others!).
 
 /// admonition | Requires the Altimate Workspaces extension
-    type: info
+type: info
 
 Altimate Code features (Explain, Optimize, Change, Translate, Review) open a chat session through the **[Altimate Workspaces](https://marketplace.visualstudio.com/items?itemName=altimateai.vscode-altimate-mcp-server)** extension. Make sure Altimate Workspaces is installed and active before invoking these actions.
 ///
@@ -15,20 +15,20 @@ Altimate Code features (Explain, Optimize, Change, Translate, Review) open a cha
 
 You can get an explanation for the entire query or a selected portion. Select the code you want explained first (or leave nothing selected to explain the whole file), then trigger the action one of four ways.
 
-### 1. Right-click → Altimate Code → Explain with Altimate
+### 1. Right-click → Altimate Code → Explain with Altimate Code
 
-Open the right-click context menu on a `.sql` (or `.jinja-sql`) file, expand the **Altimate Code** submenu, and choose **Explain with Altimate**.
+Open the right-click context menu on a `.sql` (or `.jinja-sql`) file, expand the **Altimate Code** submenu, and choose **Explain with Altimate Code**.
 
 ![Right-click Altimate Code submenu](images/queryExplainRightClick.png)
 
 The default Altimate Code submenu shows four actions: **Explain**, **Optimize**, **Change**, and **Translate**. Two more appear conditionally:
 
-- **Ask Altimate About Selection** — visible only when text is selected.
-- **Review with Altimate** — visible only when the file has uncommitted git changes.
+- **Ask Altimate Code About Selection** — visible only when text is selected.
+- **Review with Altimate Code** — visible only when the file has uncommitted git changes.
 
 ### 2. Code lens at the top of the file
 
-A code-lens row appears above every SQL file. Click **✦ Explain** to start the same flow.
+A code-lens row appears above every SQL file. Click **✦ Explain with Altimate Code** to start the same flow.
 
 ![Explain code lens](images/queryExplainCodeLens.png)
 
@@ -40,7 +40,7 @@ The sparkle icon in the editor title bar opens an Altimate Code chat directly. F
 
 ### 4. Utilize SQL actions menu
 
-Press "SQL actions" button from the toolbar. It will open the "SQL actions" menu drawer, as shown below. Please select the "Explain query" action.<br>
+Press "SQL actions" button from the toolbar. It will open the "SQL actions" menu drawer, as shown below. Please select the "Explain query with Altimate Code" action.<br>
 
 ![sqlActions](images/queryExplainSQLActions.png) <br>
 
@@ -57,11 +57,11 @@ Altimate Code opens in a side-panel chat (powered by the Altimate Workspaces ext
 </div>
 
 /// admonition | Please provide feedback on the generated explanations using thumbs up / down buttons. Your feedback will help us tremendously to improve this functionality.
-    type: tip
+type: tip
 ///
 
 /// admonition | This feature requires an API key. You can get it by signing up for free at [www.altimate.ai](https://www.altimate.ai?utm_source=help-docs&utm_medium=referral&utm_campaign=docs-inline-link)
-    type: info
+type: info
 ///
 
 ## Watch the Video
