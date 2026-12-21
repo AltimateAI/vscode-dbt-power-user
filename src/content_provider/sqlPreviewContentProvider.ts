@@ -28,6 +28,8 @@ export class SqlPreviewContentProvider
   private compilationDocs = new Map<string, Uri>();
   private openingPreviews = new Map<string, Disposable>();
   private refreshOnOpen = new Set<string>();
+  /** The previews in a visible editor, as of the last change to those. */
+  private onScreen = new Set<string>();
   private subscriptions: Disposable[] = [];
   private debounceTimers: Map<string, NodeJS.Timeout> = new Map();
   /**
@@ -121,28 +123,41 @@ export class SqlPreviewContentProvider
     // Clean up when editors are closed, not when text documents are closed
     // This prevents premature cleanup during document lifecycle events
     this.subscriptions.push(
-      window.onDidChangeVisibleTextEditors(() => {
-        // Get all visible preview document URIs
-        const visiblePreviewUris = new Set(
-          window.visibleTextEditors
-            .filter(
-              (editor) =>
-                editor.document.uri.scheme === SqlPreviewContentProvider.SCHEME,
-            )
-            .map((editor) => editor.document.uri.toString()),
-        );
-
-        // Remove documents that are no longer visible
-        for (const [uriString] of this.compilationDocs.entries()) {
-          if (
-            !this.openingPreviews.has(uriString) &&
-            !visiblePreviewUris.has(uriString)
-          ) {
-            this.removePreview(uriString);
-          }
-        }
-      }),
+      window.onDidChangeVisibleTextEditors(() => this.followPreviewsOnScreen()),
     );
+    // Previews stay on screen when the extension host restarts.
+    this.followPreviewsOnScreen();
+  }
+
+  /**
+   * Drops the previews that left the screen, and refreshes the ones that came
+   * back to it.
+   *
+   * VS Code keeps the document of a hidden preview, and that of a closed one
+   * for a few minutes, and shows it again without asking for its content.
+   */
+  private followPreviewsOnScreen(): void {
+    const wasOnScreen = this.onScreen;
+    this.onScreen = new Set();
+    for (const { document } of window.visibleTextEditors) {
+      const { uri } = document;
+      if (uri.scheme !== SqlPreviewContentProvider.SCHEME) {
+        continue;
+      }
+      const key = uri.toString();
+      this.onScreen.add(key);
+      if (!this.compilationDocs.has(key)) {
+        this.compilationDocs.set(key, uri);
+        this._onDidChange.fire(uri);
+      }
+    }
+    // A preview that was never on screen is still on its way there: other
+    // editors can change between opening its document and showing it.
+    for (const key of wasOnScreen) {
+      if (!this.onScreen.has(key)) {
+        this.removePreview(key);
+      }
+    }
   }
 
   private removePreview(key: string): void {
@@ -180,11 +195,11 @@ export class SqlPreviewContentProvider
       throw new CancellationError();
     }
     const uriString = uri.toString();
-    // Track this preview document for change detection
-    this.compilationDocs.set(uriString, uri);
     if (
       !workspace.textDocuments.some((doc) => doc.uri.toString() === uriString)
     ) {
+      // Track this preview document for change detection
+      this.compilationDocs.set(uriString, uri);
       this.openingPreviews.get(uriString)?.dispose();
       const cancellation = token.onCancellationRequested(() => {
         cancellation.dispose();
