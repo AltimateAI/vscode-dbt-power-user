@@ -215,16 +215,9 @@ export class InsightsPanel extends AltimateWebviewProvider {
         .getConfiguration("dbt", workspaceFolder)
         .update("deferConfigPerProject", newConfig, target);
 
-      if (syncRequestId) {
-        this.sendResponseToWebview({
-          command: "response",
-          syncRequestId,
-          data: {
-            updated: true,
-          },
-        });
-      }
-
+      const project = this.dbtProjectContainer.findDBTProject(
+        Uri.file(params.projectRoot),
+      );
       if (
         !(
           currentConfig[root].deferToProduction ===
@@ -232,20 +225,35 @@ export class InsightsPanel extends AltimateWebviewProvider {
           currentConfig[root].manifestPathForDeferral ===
             newConfig[root].manifestPathForDeferral &&
           currentConfig[root].favorState === newConfig[root].favorState
-        )
+        ) ||
+        (newConfig[root].deferToProduction &&
+          !project?.getDeferConfig().deferToProduction)
       ) {
-        window.withProgress(
+        await window.withProgress(
           {
             location: ProgressLocation.Notification,
             title: "Applying defer config...",
             cancellable: false,
           },
           async () => {
-            await this.dbtProjectContainer
-              .findDBTProject(Uri.file(params.projectRoot))
-              ?.applyDeferConfig();
+            await project?.applyDeferConfig();
           },
         );
+      }
+
+      if (syncRequestId) {
+        const deferToProduction = !!project?.getDeferConfig().deferToProduction;
+        const enabling = updateConfigs.some(
+          ({ key, value }) => key === "deferToProduction" && value === true,
+        );
+        this.sendResponseToWebview({
+          command: "response",
+          syncRequestId,
+          data: {
+            updated: !enabling || deferToProduction,
+            deferToProduction,
+          },
+        });
       }
     } catch (err) {
       this.dbtTerminal.error(

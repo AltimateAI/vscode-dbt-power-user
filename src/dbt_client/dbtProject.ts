@@ -1,4 +1,4 @@
-import { existsSync, statSync, writeFileSync } from "fs";
+import { accessSync, constants, existsSync, statSync, writeFileSync } from "fs";
 
 import {
   Catalog,
@@ -27,6 +27,7 @@ import {
   isResourceHasDbColumns,
   isResourceNode,
   MANIFEST_FILE,
+  ManifestPathType,
   NoCredentialsError,
   NodeMetaData,
   ParsedManifest,
@@ -3071,34 +3072,91 @@ export class DBTProject implements Disposable {
     return undefined;
   }
 
+  private static readonly invalidDeferPaths = new Map<string, string>();
+
+  // Core resolves local paths even when applying a disabled config. Keep
+  // invalid settings available to Insights without passing them to Core.
+  private invalidDeferConfig?: DeferConfig;
+
   private retrieveDeferConfigFromSettings(): DeferConfig | undefined {
+    this.invalidDeferConfig = undefined;
     const relativePath = getProjectRelativePath(this.projectRoot);
     const currentConfig: Record<string, DeferConfig> = workspace
       .getConfiguration("dbt", this.projectRoot)
       .get("deferConfigPerProject", {});
-    if (currentConfig[relativePath]) {
-      const config = currentConfig[relativePath];
-      const resolvedManifestPath = config.manifestPathForDeferral
-        ? resolveSettingsVariables(
-            config.manifestPathForDeferral,
-            this.projectRoot,
-          )
-        : config.manifestPathForDeferral;
-      return new DeferConfig(
-        config.deferToProduction,
-        config.favorState,
-        resolvedManifestPath,
-        config.manifestPathType,
-        config.dbtCoreIntegrationId,
-      );
+    const config = currentConfig[relativePath];
+    const root = this.projectRoot.fsPath;
+    const warnings = DBTProject.invalidDeferPaths;
+    if (!config) {
+      warnings.delete(root);
+      return;
     }
+    const deferConfig = new DeferConfig(
+      config.deferToProduction,
+      config.favorState,
+      config.manifestPathForDeferral &&
+        resolveSettingsVariables(
+          config.manifestPathForDeferral,
+          this.projectRoot,
+        ),
+      config.manifestPathType,
+      config.dbtCoreIntegrationId,
+    );
+    if (
+      config.deferToProduction &&
+      config.manifestPathType !== ManifestPathType.REMOTE &&
+      ["core", "corecommand", "fusion"].includes(this.dbtIntegrationMode)
+    ) {
+      deferConfig.manifestPathType = ManifestPathType.LOCAL;
+      const resolved = deferConfig.manifestPathForDeferral;
+      const target = resolved && path.resolve(root, resolved);
+      const name = target && path.basename(target);
+      let manifest = target;
+      try {
+        const normalizedName = pathsIgnoreCase() ? name?.toLowerCase() : name;
+        const directory =
+          target &&
+          normalizedName === MANIFEST_FILE &&
+          !statSync(target, { throwIfNoEntry: false })?.isDirectory()
+            ? path.dirname(target)
+            : target;
+        manifest = directory && path.join(directory, MANIFEST_FILE);
+        if (manifest && statSync(manifest).isFile()) {
+          accessSync(manifest, constants.R_OK);
+          warnings.delete(root);
+          deferConfig.manifestPathForDeferral = directory;
+          return deferConfig;
+        }
+      } catch {
+        // Missing and inaccessible manifests both disable deferral.
+      }
+      deferConfig.deferToProduction = false;
+      this.invalidDeferConfig = deferConfig;
+      const relative = resolved && !path.isAbsolute(resolved);
+      const reason = manifest
+        ? `Cannot read ${manifest}${relative ? " (resolved from the project root)" : ""}`
+        : `No manifest path configured for ${root}`;
+      if (warnings.get(root) !== reason) {
+        warnings.set(root, reason);
+        this.terminal.warn(
+          "deferralDisabledInvalidConfig",
+          "Defer to production is off: invalid local manifest path",
+        );
+        window.showWarningMessage(`Defer to production is off. ${reason}.`);
+      }
+      return;
+    }
+    warnings.delete(root);
+    return deferConfig;
   }
 
   getDeferConfig(): DeferConfig {
     if (!this.dbtProjectIntegration) {
       throw new Error("DBT Project Integration is not initialized.");
     }
-    return this.dbtProjectIntegration.getDeferConfig();
+    return (
+      this.invalidDeferConfig ?? this.dbtProjectIntegration.getDeferConfig()
+    );
   }
 
   private createQueue(queueName: string) {

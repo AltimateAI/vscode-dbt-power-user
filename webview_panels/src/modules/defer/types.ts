@@ -19,7 +19,13 @@ export interface DeferToProductionProps {
   dbtCoreIntegrationId?: number;
 }
 
+export interface UpdateDeferConfigResponse {
+  updated: boolean;
+  deferToProduction: boolean;
+}
+
 export interface ManifestSelectionProps {
+  projectSelection: React.RefObject<number>;
   fetchingProjectIntegrations: boolean;
   dbtProjectRoot: string;
   manifestPathForDeferral?: string;

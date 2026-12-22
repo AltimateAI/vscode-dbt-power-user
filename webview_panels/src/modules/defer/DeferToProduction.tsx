@@ -1,3 +1,6 @@
+import { IncomingMessageProps } from "@modules/app/types";
+import { panelLogger } from "@modules/logger";
+import PreviewFeatureIcon from "@modules/previewFeature/PreviewFeatureIcon";
 import {
   Card,
   CardBody,
@@ -9,19 +12,24 @@ import {
   Label,
   Select,
 } from "@uicore";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { executeRequestInSync } from "../app/requestExecutor";
+import { ManifestPathType } from "./constants";
 import classes from "./defer.module.scss";
-import { IncomingMessageProps } from "@modules/app/types";
+import { ManifestSelection } from "./ManifestSelection";
 import {
   DbtIntegrationMode,
   DbtProject,
   DeferToProductionProps,
+  UpdateDeferConfigResponse,
 } from "./types";
-import { ManifestPathType } from "./constants";
-import { ManifestSelection } from "./ManifestSelection";
-import { panelLogger } from "@modules/logger";
-import PreviewFeatureIcon from "@modules/previewFeature/PreviewFeatureIcon";
 
 const DefaultDeferState = {
   deferToProduction: false,
@@ -48,6 +56,10 @@ const DeferToProduction = (): JSX.Element => {
     useState(false);
   const [dbtProjects, setDbtProjects] = useState<DbtProject[]>([]);
   const [dbtProjectRoot, setDbtProjectRoot] = useState("");
+  const projectSelection = useRef(0);
+  useLayoutEffect(() => {
+    projectSelection.current++;
+  }, [dbtProjectRoot]);
   const [dbtIntegrationMode, setDbtIntegrationMode] = useState(
     DbtIntegrationMode.CORE,
   );
@@ -149,8 +161,9 @@ const DeferToProduction = (): JSX.Element => {
     event: React.ChangeEvent<HTMLInputElement>,
   ) => {
     const { checked, name } = event.target;
+    const selection = projectSelection.current;
     panelLogger.log("dbtProjectRoot", dbtProjectRoot);
-    const response = await executeRequestInSync("updateDeferConfig", {
+    const response = (await executeRequestInSync("updateDeferConfig", {
       config: [
         {
           key: name,
@@ -159,9 +172,13 @@ const DeferToProduction = (): JSX.Element => {
         },
       ],
       projectRoot: dbtProjectRoot,
-    });
-    if ((response as { updated: boolean }).updated) {
+    })) as UpdateDeferConfigResponse;
+    if (selection === projectSelection.current && response.updated) {
       updateDeferAndFavorState({ key: name, value: checked });
+      updateDeferAndFavorState({
+        key: "deferToProduction",
+        value: response.deferToProduction,
+      });
     }
   };
 
@@ -261,15 +278,16 @@ const DeferToProduction = (): JSX.Element => {
               {dbtIntegrationMode !== DbtIntegrationMode.CLOUD ? (
                 <>
                   <ManifestSelection
-                      fetchingProjectIntegrations={fetchingProjectIntegrations}
-                      dbtProjectRoot={dbtProjectRoot}
-                      manifestPathForDeferral={manifestPathForDeferral}
-                      manifestPathType={manifestPathType}
-                      projectIntegrations={projectIntegrations}
-                      dbtCoreIntegrationId={dbtCoreIntegrationId}
-                      setDeferState={setDeferState}
-                      setProjectIntegrations={setProjectIntegrations}
-                    />
+                    projectSelection={projectSelection}
+                    fetchingProjectIntegrations={fetchingProjectIntegrations}
+                    dbtProjectRoot={dbtProjectRoot}
+                    manifestPathForDeferral={manifestPathForDeferral}
+                    manifestPathType={manifestPathType}
+                    projectIntegrations={projectIntegrations}
+                    dbtCoreIntegrationId={dbtCoreIntegrationId}
+                    setDeferState={setDeferState}
+                    setProjectIntegrations={setProjectIntegrations}
+                  />
                 </>
               ) : null}
               <FormGroup switch className={classes.formSwitch}>
