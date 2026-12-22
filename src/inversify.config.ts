@@ -73,6 +73,7 @@ import { DiagnosticsOutputChannel } from "./services/diagnosticsOutputChannel";
 import { DocGenService } from "./services/docGenService";
 import { FileService } from "./services/fileService";
 import { QueryManifestService } from "./services/queryManifestService";
+import { RunFailureNotifier } from "./services/runFailureNotifier";
 import { RunHistoryService } from "./services/runHistoryService";
 import { SharedStateService } from "./services/sharedStateService";
 import { StreamingService } from "./services/streamingService";
@@ -908,6 +909,17 @@ container
   .inSingletonScope();
 
 container
+  .bind(RunFailureNotifier)
+  .toDynamicValue((context) => {
+    return new RunFailureNotifier(
+      context.container.get(RunHistoryService),
+      context.container.get(AltimateCodeChatService),
+      context.container.get(TelemetryService),
+    );
+  })
+  .inSingletonScope();
+
+container
   .bind(RunHistoryTreeviewProvider)
   .toDynamicValue((context) => {
     return new RunHistoryTreeviewProvider(
@@ -1662,6 +1674,7 @@ container
       context.container.get(TelemetryService),
       context.container.get(WhatsNewPanel),
       context.container.get("NotebookDependencies"),
+      context.container.get(RunFailureNotifier),
     );
   })
   .inSingletonScope();

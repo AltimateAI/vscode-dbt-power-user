@@ -6,8 +6,11 @@ import {
   CodeLensProvider,
   Command,
   Disposable,
+  Event,
+  EventEmitter,
   Range,
   TextDocument,
+  workspace,
 } from "vscode";
 export interface CteInfo {
   name: string;
@@ -19,6 +22,9 @@ export interface CteInfo {
 
 export class CteCodeLensProvider implements CodeLensProvider, Disposable {
   private disposables: Disposable[] = [];
+  private _onDidChangeCodeLenses = new EventEmitter<void>();
+  readonly onDidChangeCodeLenses: Event<void> =
+    this._onDidChangeCodeLenses.event;
 
   // Regex bounds constants to prevent catastrophic backtracking
   // These limits are based on realistic SQL formatting expectations and database constraints
@@ -36,7 +42,24 @@ export class CteCodeLensProvider implements CodeLensProvider, Disposable {
   constructor(
     @inject("DBTTerminal")
     private dbtTerminal: DBTTerminal,
-  ) {}
+  ) {
+    this.disposables.push(
+      this._onDidChangeCodeLenses,
+      // Re-request lenses so open editors follow the setting without a reload.
+      workspace.onDidChangeConfiguration((e) => {
+        if (e.affectsConfiguration("dbt.enableCteCodeLens")) {
+          this._onDidChangeCodeLenses.fire();
+        }
+      }),
+    );
+  }
+
+  private isEnabled(): boolean {
+    return (
+      workspace.getConfiguration("dbt").get<boolean>("enableCteCodeLens") !==
+      false
+    );
+  }
 
   dispose() {
     while (this.disposables.length) {
@@ -51,6 +74,9 @@ export class CteCodeLensProvider implements CodeLensProvider, Disposable {
     document: TextDocument,
     _token: CancellationToken,
   ): CodeLens[] | Thenable<CodeLens[]> {
+    if (!this.isEnabled()) {
+      return [];
+    }
     try {
       // Only provide code lenses for SQL files
       if (!document.languageId.includes("sql")) {

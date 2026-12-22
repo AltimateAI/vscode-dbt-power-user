@@ -60,8 +60,6 @@ import { NotebookQuickPick } from "../quickpick/notebookQuickPick";
 import { ProjectQuickPickItem } from "../quickpick/projectQuickPick";
 import { AltimateCodeChatService } from "../services/altimateCodeChatService";
 import {
-  buildCommandErrorPrompt,
-  buildRunFailurePrompt,
   buildRunResultFailurePrompt,
   buildTestFailurePrompt,
 } from "../services/chatPromptBuilders";
@@ -71,10 +69,8 @@ import {
   watchDipprConfigured,
 } from "../services/dipprAppsService";
 import { QueryManifestService } from "../services/queryManifestService";
-import {
-  CommandFailedEvent,
-  RunHistoryService,
-} from "../services/runHistoryService";
+import { RunFailureNotifier } from "../services/runFailureNotifier";
+import { RunHistoryService } from "../services/runHistoryService";
 import { SharedStateService } from "../services/sharedStateService";
 import { TelemetryService } from "../telemetry";
 import { TelemetryEvents } from "../telemetry/events";
@@ -133,6 +129,7 @@ export class VSCodeCommands implements Disposable {
     private telemetry: TelemetryService,
     private whatsNewPanel: WhatsNewPanel,
     private notebookDependencies: NotebookDependencies,
+    private runFailureNotifier: RunFailureNotifier,
   ) {
     const dipprApps = new DipprAppsCommands(
       () => this.dbtProjectContainer.secrets,
@@ -1437,59 +1434,7 @@ export class VSCodeCommands implements Disposable {
           });
         },
       ),
-      // Feature 1: dbt run/build/test failure notification
-      this.runHistoryService.onHistoryChanged(async (entry) => {
-        if (!entry) {
-          return;
-        }
-        const failed = entry.results.filter((r) => r.status === "error");
-        if (failed.length === 0) {
-          return;
-        }
-        const label =
-          failed.length === 1
-            ? `\`${failed[0].name}\` failed`
-            : `${failed.length} failures in \`${entry.command}\``;
-        const clicked = await window.showErrorMessage(
-          `dbt: ${label}`,
-          "Fix with Altimate Code",
-        );
-        if (clicked === "Fix with Altimate Code") {
-          this.telemetry.sendTelemetryEvent(
-            TelemetryEvents["AltimateCode/RunFailureClick"],
-            {
-              command: entry.command,
-              modelName: failed.length === 1 ? failed[0].name : "",
-            },
-            { failedCount: failed.length },
-          );
-          await this.altimateCodeChatService.openChat({
-            initialMessage: buildRunFailurePrompt(entry, failed),
-            title: `Fix: ${entry.command}`,
-            beside: true,
-          });
-        }
-      }),
-      // Feature 2: dbt compilation/parse error notification
-      this.runHistoryService.onCommandFailed(
-        async ({ command, error }: CommandFailedEvent) => {
-          const clicked = await window.showErrorMessage(
-            `dbt command failed: ${command}`,
-            "Fix with Altimate Code",
-          );
-          if (clicked === "Fix with Altimate Code") {
-            this.telemetry.sendTelemetryEvent(
-              TelemetryEvents["AltimateCode/CommandFailureClick"],
-              { command },
-            );
-            await this.altimateCodeChatService.openChat({
-              initialMessage: buildCommandErrorPrompt(command, error),
-              title: `Fix: ${command}`,
-              beside: true,
-            });
-          }
-        },
-      ),
+      this.runFailureNotifier,
       // Feature 3: Explain why this test failed (run history tree)
       commands.registerCommand(
         "dbtPowerUser.explainTestFailure",

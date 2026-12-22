@@ -23,6 +23,16 @@ You can preview the results of individual CTEs within your dbt model:
 2. **Locate the CTE** you want to preview
 3. **Click on Execute CTE** right above the CTE
 
+### Turn off the CTE code lenses
+
+To hide **Execute CTE** and **Profile CTEs** above your CTEs, add this to your settings:
+
+```json
+"dbt.enableCteCodeLens": false
+```
+
+Other code lenses in your SQL files stay visible, and the change takes effect right away. Before this setting existed, the only way to hide these lenses was `editor.codeLens`, which hides every code lens.
+
 ## Watch the Video
 
 <figure class="video-clip">

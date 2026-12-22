@@ -1,6 +1,6 @@
 import { DBTTerminal } from "@altimateai/dbt-integration";
 import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
-import { Position, TextDocument } from "vscode";
+import { Position, TextDocument, workspace } from "vscode";
 import {
   CteCodeLensProvider,
   CteInfo,
@@ -1759,6 +1759,99 @@ select * from renamed`;
       // Verify that CTE was detected despite comments with quotes
       expect(ctes[0].name).toBe("my_cte");
       expect(ctes[0].queryRange).toBeDefined();
+    });
+  });
+  describe("dbt.enableCteCodeLens setting", () => {
+    const sql = `with orders as (
+      select * from raw_orders
+    ) select * from orders`;
+    const originalGetConfiguration = workspace.getConfiguration;
+
+    const setCteCodeLensSetting = (value: boolean | undefined) => {
+      (workspace as any).getConfiguration = jest.fn().mockReturnValue({
+        get: jest.fn((key: string) =>
+          key === "enableCteCodeLens" ? value : undefined,
+        ),
+      });
+    };
+
+    const latestConfigListener = () => {
+      const calls = (workspace.onDidChangeConfiguration as jest.Mock).mock
+        .calls;
+      return calls[calls.length - 1][0] as (e: {
+        affectsConfiguration: (section: string) => boolean;
+      }) => void;
+    };
+
+    afterEach(() => {
+      (workspace as any).getConfiguration = originalGetConfiguration;
+    });
+
+    it("shows Execute CTE and Profile CTEs when the setting is unset", () => {
+      setCteCodeLensSetting(undefined);
+      const lenses = provider.provideCodeLenses(
+        createMockDocument(sql),
+        {} as any,
+      ) as any[];
+      expect(lenses.map((l) => l.command.command)).toEqual([
+        "dbtPowerUser.runCteWithDependencies",
+        "dbtPowerUser.profileCtes",
+      ]);
+    });
+
+    it("shows the lenses when the setting is true", () => {
+      setCteCodeLensSetting(true);
+      const lenses = provider.provideCodeLenses(
+        createMockDocument(sql),
+        {} as any,
+      ) as any[];
+      expect(lenses).toHaveLength(2);
+    });
+
+    it("returns no lenses when the setting is false", () => {
+      setCteCodeLensSetting(false);
+      const lenses = provider.provideCodeLenses(
+        createMockDocument(sql),
+        {} as any,
+      ) as any[];
+      expect(lenses).toEqual([]);
+    });
+
+    it("follows a setting change without re-creating the provider", () => {
+      const document = createMockDocument(sql);
+      setCteCodeLensSetting(false);
+      expect(provider.provideCodeLenses(document, {} as any)).toEqual([]);
+      setCteCodeLensSetting(true);
+      expect(
+        provider.provideCodeLenses(document, {} as any) as any[],
+      ).toHaveLength(2);
+    });
+
+    it("refreshes lenses when dbt.enableCteCodeLens changes", () => {
+      const onChange = jest.fn();
+      provider.onDidChangeCodeLenses(onChange);
+      latestConfigListener()({
+        affectsConfiguration: (section) => section === "dbt.enableCteCodeLens",
+      });
+      expect(onChange).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not refresh lenses for unrelated setting changes", () => {
+      const onChange = jest.fn();
+      provider.onDidChangeCodeLenses(onChange);
+      latestConfigListener()({
+        affectsConfiguration: (section) => section === "dbt.queryLimit",
+      });
+      expect(onChange).not.toHaveBeenCalled();
+    });
+
+    it("stops refreshing after dispose", () => {
+      const onChange = jest.fn();
+      provider.onDidChangeCodeLenses(onChange);
+      const listener = latestConfigListener();
+      provider.dispose();
+      listener({ affectsConfiguration: () => true });
+      expect(onChange).not.toHaveBeenCalled();
     });
   });
 });

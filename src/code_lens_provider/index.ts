@@ -51,6 +51,7 @@ export class CodeLensProviders implements Disposable {
   dispose() {
     this.sqlActionsCodeLensProvider.dispose();
     this.virtualSqlCodeLensProvider.dispose();
+    this.cteCodeLensProvider.dispose();
     while (this.disposables.length) {
       const x = this.disposables.pop();
       if (x) {

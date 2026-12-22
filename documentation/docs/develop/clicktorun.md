@@ -39,6 +39,16 @@ There are three places the button appears:
 
 ![Failed test row in Run History showing the inline ✨ "Explain why this test failed" action](images/fixWithAltimateRunTestFailure.png)
 
+### Turn off the failure notifications
+
+To stop the two failure notifications, add this to your settings:
+
+```json
+"dbt.enableFailureNotifications": false
+```
+
+Failures still appear in the terminal output, and failed models still appear in **Run History** with their **Fix with Altimate Code** action. The change takes effect right away; you don't need to reload the window.
+
 ## Watch the Video
 
 <figure class="video-clip">

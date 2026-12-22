@@ -168,6 +168,18 @@
             "description": "Enable Altimate notebooks feature",
             "default": true
           },
+          "dbt.enableFailureNotifications": {
+            "scope": "window",
+            "type": "boolean",
+            "markdownDescription": "Show a notification with a **Fix with Altimate Code** button when a dbt command fails. When off, failures still appear in the terminal output, and failed models still appear in Run History with their **Fix with Altimate Code** action.",
+            "default": true
+          },
+          "dbt.enableCteCodeLens": {
+            "scope": "window",
+            "type": "boolean",
+            "markdownDescription": "Show the **Execute CTE** and **Profile CTEs** code lenses above each CTE in SQL files. Other code lenses are unaffected.",
+            "default": true
+          },
           "dbt.lineage.showSelectEdges": {
             "scope": "window",
             "type": "boolean",

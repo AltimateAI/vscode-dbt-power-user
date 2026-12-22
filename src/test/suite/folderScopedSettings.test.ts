@@ -112,6 +112,8 @@ const WINDOW_SETTINGS = [
   "dbt.dbtIntegration",
   "dbt.disableQueryHistory",
   "dbt.enableCollaboration",
+  "dbt.enableCteCodeLens",
+  "dbt.enableFailureNotifications",
   "dbt.enableMcpDataSourceQueryTools",
   "dbt.enableNewLineagePanel",
   "dbt.enableNotebooks",
