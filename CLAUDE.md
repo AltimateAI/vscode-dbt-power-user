@@ -276,7 +276,19 @@ npm run panel:webviews  # Build React components
 2. Add Python bridge function if needed
 3. Update MCP server tools if AI-accessible
 
-### 3. Testing Approach
+### 3. Telemetry for anything a user can click
+
+Every new button, link, menu item, code lens or notification action sends a telemetry event when it's used. Without one, we can't tell whether anyone uses it. A PR that adds something clickable without an event is incomplete.
+
+- **Name it** in `TelemetryEvents` (`src/telemetry/events.ts`), next to its area's other events and in the same naming style, e.g. `"WhatsNew/AnnouncementClicked" = "whats_new_announcement_clicked"`.
+- **Send it from the click handler.**
+  - In a webview (`webview_panels/`): `sendTelemetryEvent(TelemetryEvents["Area/ThingClicked"], properties)` from `@modules/documentationEditor/components/telemetry`, or the panel's own helper if it has one (What's New uses `trackWithVersion`). Both reach `telemetry.sendTelemetryEvent` through the `sendTelemetryEvent` case in `altimateWebviewProvider.ts`.
+  - In the extension (commands, code lenses, notification buttons): `this.telemetry.sendTelemetryEvent(...)` in the handler.
+- **Properties** say which click it was: the link or option picked, the panel it came from, a campaign name. Never user content: no SQL, file paths, project or model names, emails, or URLs carrying tokens.
+- **Outbound links** carry `utm_source=dbt-power-user&utm_medium=extension`, plus `utm_campaign` and `utm_content` for a launch. Then the site can count arrivals too.
+- **Name the event in the PR description**, so the release's telemetry read knows what to count.
+
+### 4. Testing Approach
 
 - **Unit Tests**: Mock VSCode APIs and dependencies
 - **Integration Tests**: Test with real dbt projects
