@@ -160,6 +160,18 @@ This page provides a comprehensive overview of all available configuration setti
 - **Default**: false
 - **Description**: Enable or disable the Datapilot notebooks feature.
 
+#### dbt.enableFailureNotifications
+
+- **Type**: boolean
+- **Default**: true
+- **Description**: Show a notification with a **Fix with Altimate Code** button when a dbt command such as `run`, `build` or `test` fails. Other **Fix with Altimate Code** notifications, such as SQL validation errors, are not affected. Failures still appear in the terminal output and in Run History when this is off.
+
+#### dbt.enableCteCodeLens
+
+- **Type**: boolean
+- **Default**: true
+- **Description**: Show the **Execute CTE** and **Profile CTEs** code lenses above each CTE in SQL files. Other code lenses are unaffected.
+
 ## Lineage Settings
 
 #### dbt.lineage.showSelectEdges

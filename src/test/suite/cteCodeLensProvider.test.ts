@@ -1,6 +1,14 @@
 import { DBTTerminal } from "@altimateai/dbt-integration";
 import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
-import { Position, TextDocument } from "vscode";
+import {
+  CancellationToken,
+  CodeLens,
+  ConfigurationChangeEvent,
+  Position,
+  TextDocument,
+  workspace,
+  WorkspaceConfiguration,
+} from "vscode";
 import {
   CteCodeLensProvider,
   CteInfo,
@@ -1759,6 +1767,104 @@ select * from renamed`;
       // Verify that CTE was detected despite comments with quotes
       expect(ctes[0].name).toBe("my_cte");
       expect(ctes[0].queryRange).toBeDefined();
+    });
+  });
+  describe("dbt.enableCteCodeLens setting", () => {
+    const sql = `with orders as (
+      select * from raw_orders
+    ) select * from orders`;
+    const token = {} as CancellationToken;
+    let getConfiguration: jest.SpiedFunction<typeof workspace.getConfiguration>;
+
+    const setCteCodeLensSetting = (value: boolean | undefined) => {
+      getConfiguration.mockReturnValue({
+        get: (key: string) => (key === "enableCteCodeLens" ? value : undefined),
+      } as unknown as WorkspaceConfiguration);
+    };
+
+    const lensesFor = (document: TextDocument) =>
+      provider.provideCodeLenses(document, token) as CodeLens[];
+
+    const latestConfigListener = () => {
+      const calls = jest.mocked(workspace.onDidChangeConfiguration).mock.calls;
+      return calls[calls.length - 1][0] as (
+        e: ConfigurationChangeEvent,
+      ) => void;
+    };
+
+    const configChange = (changed: string): ConfigurationChangeEvent => ({
+      affectsConfiguration: (section) => section === changed,
+    });
+
+    beforeEach(() => {
+      getConfiguration = jest.spyOn(workspace, "getConfiguration");
+    });
+
+    afterEach(() => {
+      getConfiguration.mockRestore();
+    });
+
+    it("shows Execute CTE and Profile CTEs when the setting is unset", () => {
+      setCteCodeLensSetting(undefined);
+      expect(
+        lensesFor(createMockDocument(sql)).map((l) => l.command?.command),
+      ).toEqual([
+        "dbtPowerUser.runCteWithDependencies",
+        "dbtPowerUser.profileCtes",
+      ]);
+    });
+
+    it("shows the lenses when the setting is true", () => {
+      setCteCodeLensSetting(true);
+      expect(lensesFor(createMockDocument(sql))).toHaveLength(2);
+    });
+
+    it("returns no lenses when the setting is false", () => {
+      setCteCodeLensSetting(false);
+      expect(lensesFor(createMockDocument(sql))).toEqual([]);
+    });
+
+    it("follows a setting change without re-creating the provider", () => {
+      const document = createMockDocument(sql);
+      setCteCodeLensSetting(false);
+      expect(lensesFor(document)).toEqual([]);
+      setCteCodeLensSetting(true);
+      expect(lensesFor(document)).toHaveLength(2);
+    });
+
+    it("still finds CTEs for the Profile CTEs command when the setting is false", () => {
+      setCteCodeLensSetting(false);
+      const ctes = provider.findCtes(createMockDocument(sql));
+      expect(ctes.map((cte) => cte.name)).toEqual(["orders"]);
+    });
+
+    it("finds no CTEs in a non-SQL document", () => {
+      setCteCodeLensSetting(false);
+      expect(provider.findCtes(createMockDocument(sql, "yaml"))).toEqual([]);
+    });
+
+    it("refreshes lenses when dbt.enableCteCodeLens changes", () => {
+      const onChange = jest.fn();
+      provider.onDidChangeCodeLenses(onChange);
+      latestConfigListener()(configChange("dbt.enableCteCodeLens"));
+      expect(onChange).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not refresh lenses for unrelated setting changes", () => {
+      const onChange = jest.fn();
+      provider.onDidChangeCodeLenses(onChange);
+      latestConfigListener()(configChange("dbt.queryLimit"));
+      expect(onChange).not.toHaveBeenCalled();
+    });
+
+    it("releases its configuration listener on dispose", () => {
+      const configListener = { dispose: jest.fn() };
+      jest
+        .mocked(workspace.onDidChangeConfiguration)
+        .mockReturnValueOnce(configListener);
+      const ownProvider = new CteCodeLensProvider(mockDBTTerminal);
+      ownProvider.dispose();
+      expect(configListener.dispose).toHaveBeenCalledTimes(1);
     });
   });
 });

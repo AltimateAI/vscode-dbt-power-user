@@ -6,8 +6,11 @@ import {
   CodeLensProvider,
   Command,
   Disposable,
+  Event,
+  EventEmitter,
   Range,
   TextDocument,
+  workspace,
 } from "vscode";
 export interface CteInfo {
   name: string;
@@ -19,6 +22,9 @@ export interface CteInfo {
 
 export class CteCodeLensProvider implements CodeLensProvider, Disposable {
   private disposables: Disposable[] = [];
+  private _onDidChangeCodeLenses = new EventEmitter<void>();
+  readonly onDidChangeCodeLenses: Event<void> =
+    this._onDidChangeCodeLenses.event;
 
   // Regex bounds constants to prevent catastrophic backtracking
   // These limits are based on realistic SQL formatting expectations and database constraints
@@ -36,7 +42,24 @@ export class CteCodeLensProvider implements CodeLensProvider, Disposable {
   constructor(
     @inject("DBTTerminal")
     private dbtTerminal: DBTTerminal,
-  ) {}
+  ) {
+    this.disposables.push(
+      this._onDidChangeCodeLenses,
+      // Re-request lenses so open editors follow the setting without a reload.
+      workspace.onDidChangeConfiguration((e) => {
+        if (e.affectsConfiguration("dbt.enableCteCodeLens")) {
+          this._onDidChangeCodeLenses.fire();
+        }
+      }),
+    );
+  }
+
+  private isEnabled(): boolean {
+    return (
+      workspace.getConfiguration("dbt").get<boolean>("enableCteCodeLens") !==
+      false
+    );
+  }
 
   dispose() {
     while (this.disposables.length) {
@@ -51,8 +74,48 @@ export class CteCodeLensProvider implements CodeLensProvider, Disposable {
     document: TextDocument,
     _token: CancellationToken,
   ): CodeLens[] | Thenable<CodeLens[]> {
+    if (!this.isEnabled()) {
+      return [];
+    }
+    const ctes = this.findCtes(document);
+    const codeLenses: CodeLens[] = [];
+
+    // Render both CodeLens actions on every CTE start line:
+    //   • Execute CTE: <name>   — per-CTE query preview
+    //   • ⏱ Profile CTEs         — profiles all CTEs cumulatively
+    // Profile is duplicated across lines so users don't have to scroll to
+    // the top to trigger it; every invocation runs the full profile.
+    for (const cte of ctes) {
+      const runCteCommand: Command = {
+        title: `$(play) Execute CTE: ${cte.name}`,
+        command: "dbtPowerUser.runCteWithDependencies",
+        arguments: [document.uri, cte.index, ctes],
+      };
+      codeLenses.push(new CodeLens(cte.range, runCteCommand));
+
+      const profileCommand: Command = {
+        title: "⏱ Profile CTEs",
+        command: "dbtPowerUser.profileCtes",
+        arguments: [document.uri, ctes],
+      };
+      codeLenses.push(new CodeLens(cte.range, profileCommand));
+
+      this.dbtTerminal.debug(
+        "CteCodeLensProvider",
+        `Created code lens for CTE: ${cte.name} at index ${cte.index}`,
+      );
+    }
+
+    return codeLenses;
+  }
+
+  /**
+   * The CTEs of a SQL document, whatever `dbt.enableCteCodeLens` says: the
+   * setting hides the lenses only, and the Profile CTEs command still uses
+   * this when run from the Command Palette.
+   */
+  public findCtes(document: TextDocument): CteInfo[] {
     try {
-      // Only provide code lenses for SQL files
       if (!document.languageId.includes("sql")) {
         this.dbtTerminal.debug(
           "CteCodeLensProvider",
@@ -67,46 +130,14 @@ export class CteCodeLensProvider implements CodeLensProvider, Disposable {
       );
 
       const ctes = this.detectCtes(document);
-      const codeLenses: CodeLens[] = [];
 
       this.dbtTerminal.debug(
         "CteCodeLensProvider",
         `Found ${ctes.length} CTEs in document`,
       );
-
-      // Render both CodeLens actions on every CTE start line:
-      //   • Execute CTE: <name>   — per-CTE query preview
-      //   • ⏱ Profile CTEs         — profiles all CTEs cumulatively
-      // Profile is duplicated across lines so users don't have to scroll to
-      // the top to trigger it; every invocation runs the full profile.
-      for (const cte of ctes) {
-        const runCteCommand: Command = {
-          title: `$(play) Execute CTE: ${cte.name}`,
-          command: "dbtPowerUser.runCteWithDependencies",
-          arguments: [document.uri, cte.index, ctes],
-        };
-        codeLenses.push(new CodeLens(cte.range, runCteCommand));
-
-        const profileCommand: Command = {
-          title: "⏱ Profile CTEs",
-          command: "dbtPowerUser.profileCtes",
-          arguments: [document.uri, ctes],
-        };
-        codeLenses.push(new CodeLens(cte.range, profileCommand));
-
-        this.dbtTerminal.debug(
-          "CteCodeLensProvider",
-          `Created code lens for CTE: ${cte.name} at index ${cte.index}`,
-        );
-      }
-
-      return codeLenses;
+      return ctes;
     } catch (error) {
-      this.dbtTerminal.error(
-        "CteCodeLensProvider",
-        "Error in provideCodeLenses",
-        error,
-      );
+      this.dbtTerminal.error("CteCodeLensProvider", "Error in findCtes", error);
       return [];
     }
   }
