@@ -5,6 +5,7 @@ import { inject } from "inversify";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "path";
 import {
   commands,
+  ConfigurationChangeEvent,
   ConfigurationTarget,
   Disposable,
   Event,
@@ -253,6 +254,13 @@ export class PythonEnvironment {
       this.interpreterChanges,
       this.envVarChanges,
       workspace.onDidChangeConfiguration((event) => {
+        if (
+          this.executionDetails &&
+          this._pythonExtensionAvailable &&
+          event.affectsConfiguration("dbt.dbtPythonPathOverride")
+        ) {
+          this.interpreterChanged(this.overrideChangeFolder(event));
+        }
         if (event.affectsConfiguration("terminal.integrated.env")) {
           this.envVarChanges.fire(undefined);
         }
@@ -360,7 +368,10 @@ export class PythonEnvironment {
    * window. Picking one fires `onPythonEnvironmentChanged`, which
    * re-initializes the projects.
    */
-  async showInterpreterNotFound(interpreterPath: string): Promise<void> {
+  async showInterpreterNotFound(
+    interpreterPath: string,
+    problem?: string,
+  ): Promise<void> {
     if (this.reportedMissingInterpreters.has(interpreterPath)) {
       return;
     }
@@ -379,7 +390,9 @@ export class PythonEnvironment {
     ) {
       const answer = await window.showErrorMessage(
         withHeldNote(
-          `The Python interpreter ${interpreterPath} set in dbt.dbtPythonPathOverride was not found. Change the setting to an interpreter that exists.`,
+          problem
+            ? `${problem} Set dbt.dbtPythonPathOverride to a Python executable.`
+            : `The Python interpreter ${interpreterPath} set in dbt.dbtPythonPathOverride was not found. Change the setting to an interpreter that exists.`,
           held,
         ),
         PythonInterpreterPromptAnswer.OPEN_SETTING,
@@ -395,9 +408,11 @@ export class PythonEnvironment {
       return;
     }
     await this.promptForInterpreter(
-      this._pythonExtensionAvailable
-        ? `The selected Python interpreter ${interpreterPath} was not found. It may have been moved or deleted. Select another interpreter to use dbt.`
-        : `The Python interpreter ${interpreterPath} was not found, and the Python extension, which selects interpreters, is not installed. Install it, or set dbt.dbtPythonPathOverride to an interpreter that exists.`,
+      problem
+        ? `${problem} Select a Python executable to use dbt.`
+        : this._pythonExtensionAvailable
+          ? `The selected Python interpreter ${interpreterPath} was not found. It may have been moved or deleted. Select another interpreter to use dbt.`
+          : `The Python interpreter ${interpreterPath} was not found, and the Python extension, which selects interpreters, is not installed. Install it, or set dbt.dbtPythonPathOverride to an interpreter that exists.`,
       held,
     );
   }
@@ -493,6 +508,9 @@ export class PythonEnvironment {
       const pythonPath = this.pythonPath;
       const envDetails =
         await api.environment.getEnvironmentDetails(pythonPath);
+      if (pythonPath !== this.pythonPath) {
+        return;
+      }
       this._pythonVersion = envDetails?.version?.join(".");
       this.pythonVersionInterpreter = pythonPath;
       this.isPython3 = envDetails?.version?.[0] === "3";
@@ -565,6 +583,15 @@ export class PythonEnvironment {
         });
     }
     await this.initialization;
+  }
+
+  private overrideChangeFolder(
+    event: ConfigurationChangeEvent,
+  ): Uri | undefined {
+    const affected = workspace.workspaceFolders?.filter((folder) =>
+      event.affectsConfiguration("dbt.dbtPythonPathOverride", folder.uri),
+    );
+    return affected?.length === 1 ? affected[0].uri : undefined;
   }
 
   /** A change that arrives while an earlier one is still resolving supersedes
@@ -755,10 +782,6 @@ export class PythonEnvironment {
             ? ConfigurationTarget.Workspace
             : ConfigurationTarget.Global,
       );
-      if (this._pythonExtensionAvailable) {
-        // Only without the Python extension does the setting announce a change.
-        this.interpreterChanged(inFolder ? folder?.uri : undefined);
-      }
       return;
     }
     const environments =
@@ -1225,7 +1248,7 @@ export class PythonEnvironment {
       overrideChanges,
       workspace.onDidChangeConfiguration((event) => {
         if (event.affectsConfiguration("dbt.dbtPythonPathOverride")) {
-          overrideChanges.fire(undefined);
+          overrideChanges.fire(this.overrideChangeFolder(event));
         }
       }),
     );

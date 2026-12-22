@@ -3,6 +3,7 @@ import { injectable } from "inversify";
 import { Disposable, EventEmitter, Terminal, window } from "vscode";
 import { dbtErrorReport, TelemetryService } from "../telemetry";
 import { stripANSI } from "../utils";
+import { detectionFailure } from "./executable";
 
 @injectable()
 export class VSCodeDBTTerminal implements DBTTerminal {
@@ -83,6 +84,13 @@ export class VSCodeDBTTerminal implements DBTTerminal {
     sendTelemetry = true,
     ...args: any[]
   ) {
+    const failure = detectionFailure.getStore();
+    if (failure && name === "CommandProcessExecutionError" && e) {
+      const { code, path } = e as NodeJS.ErrnoException;
+      if (code === "EACCES" || code === "EISDIR") {
+        failure.command ??= path;
+      }
+    }
     let errorMessage = message;
     if (e instanceof PythonException) {
       errorMessage = `${message}:${e.toString()}`;

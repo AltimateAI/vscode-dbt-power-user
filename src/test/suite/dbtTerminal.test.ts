@@ -1,6 +1,11 @@
-import { DBTTerminal, PythonException } from "@altimateai/dbt-integration";
+import {
+  CommandProcessExecutionFactory,
+  DBTTerminal,
+  PythonException,
+} from "@altimateai/dbt-integration";
 import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
 import * as vscode from "vscode";
+import { detectionFailure } from "../../dbt_client/executable";
 import { VSCodeDBTTerminal } from "../../dbt_client/vscodeTerminal";
 
 // Set test environment
@@ -34,6 +39,33 @@ describe("DBTTerminal Test Suite", () => {
 
   afterEach(() => {
     jest.clearAllMocks();
+  });
+
+  (process.platform === "win32" ? it.skip : it)(
+    "captures the command from a real failed spawn during detection",
+    async () => {
+      terminal.debug = jest.fn();
+      const factory = new CommandProcessExecutionFactory(terminal);
+      const failure = {};
+      const command = __dirname;
+      await expect(
+        detectionFailure.run(failure, () =>
+          factory.createCommandProcessExecution({ command }).complete(),
+        ),
+      ).rejects.toThrow();
+      expect(failure).toEqual({ command });
+    },
+  );
+
+  it("does not classify ENOTDIR as a permission failure", () => {
+    const failure = {};
+    detectionFailure.run(failure, () =>
+      terminal.error("CommandProcessExecutionError", "Command errored", {
+        code: "ENOTDIR",
+        path: "dbt",
+      }),
+    );
+    expect(failure).toEqual({});
   });
 
   it("should log messages with proper formatting", () => {
