@@ -179,6 +179,25 @@ describe("PythonEnvironment.pythonPath override guard", () => {
     }
   });
 
+  it("rejects a directory after expanding the home shortcut", () => {
+    setOverride("~/");
+
+    expect(env.pythonPath).toBe(FALLBACK);
+    expect(env.pythonPathFromOverride).toBe(false);
+    expect(window.showWarningMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers only the setting when there is no fallback interpreter", () => {
+    (env as any).executionDetails.getPythonPath = () => "";
+    setOverride("/no/such/python/binary");
+
+    expect(env.pythonPath).toBe("");
+    expect(window.showWarningMessage).toHaveBeenCalledWith(
+      "dbt.dbtPythonPathOverride points to /no/such/python/binary, which isn't a usable interpreter. No fallback interpreter is available.",
+      "Open setting",
+    );
+  });
+
   it("tells the user once when an override is not usable, with fix actions", async () => {
     setOverride("/no/such/python/binary");
 

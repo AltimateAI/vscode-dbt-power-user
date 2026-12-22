@@ -1,6 +1,6 @@
 import { DBTTerminal, EnvironmentVariables } from "@altimateai/dbt-integration";
 import { execFile } from "child_process";
-import { existsSync, realpathSync } from "fs";
+import { existsSync, realpathSync, statSync } from "fs";
 import { inject } from "inversify";
 import { homedir } from "os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "path";
@@ -361,11 +361,14 @@ export class PythonEnvironment {
   }
 
   private notifyInvalidOverride(override: string, fallback: string): void {
+    const message = `dbt.dbtPythonPathOverride points to ${override}, which isn't a usable interpreter`;
     void window
       .showWarningMessage(
-        `dbt.dbtPythonPathOverride points to ${override}, which isn't a usable interpreter; using ${fallback} instead.`,
+        fallback
+          ? `${message}; using ${fallback} instead.`
+          : `${message}. No fallback interpreter is available.`,
         PythonInterpreterPromptAnswer.OPEN_SETTING,
-        PythonInterpreterPromptAnswer.SELECT,
+        ...(fallback ? [PythonInterpreterPromptAnswer.SELECT] : []),
       )
       .then((answer) => {
         if (answer === PythonInterpreterPromptAnswer.OPEN_SETTING) {
@@ -391,15 +394,19 @@ export class PythonEnvironment {
    * Whether a user-supplied dbtPythonPathOverride is something we can actually
    * invoke. Two valid shapes:
    *  - a bare command resolved via PATH ("python", "python3", "python3.11")
-   *  - a filesystem path (absolute or containing a separator) that exists
+   *  - a filesystem path that resolves to a regular file
    * Anything else (shell noise, a leaked probe fragment) is rejected so it can
    * never be used as the interpreter.
    */
   private isUsableInterpreterOverride(value: string): boolean {
-    if (/^[\w.+-]+$/.test(value)) {
-      return true;
+    if (!isAbsolute(value) && !/[\\/]/.test(value)) {
+      return value !== "." && value !== ".." && /^[\w.+-]+$/.test(value);
     }
-    return (isAbsolute(value) || /[\\/]/.test(value)) && existsSync(value);
+    try {
+      return statSync(value).isFile();
+    } catch {
+      return false;
+    }
   }
 
   /**
