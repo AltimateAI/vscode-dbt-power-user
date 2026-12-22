@@ -171,7 +171,7 @@
           "dbt.enableFailureNotifications": {
             "scope": "window",
             "type": "boolean",
-            "markdownDescription": "Show a notification with a **Fix with Altimate Code** button when a dbt command fails. When off, failures still appear in the terminal output, and failed models still appear in Run History with their **Fix with Altimate Code** action.",
+            "markdownDescription": "Show a notification with a **Fix with Altimate Code** button when a dbt command such as `run`, `build` or `test` fails. Other **Fix with Altimate Code** notifications, such as SQL validation errors, are not affected. When off, failures still appear in the terminal output, and failed models still appear in Run History with their **Fix with Altimate Code** action.",
             "default": true
           },
           "dbt.enableCteCodeLens": {

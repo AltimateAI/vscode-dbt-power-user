@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
-import { window, workspace } from "vscode";
+import { window, workspace, WorkspaceConfiguration } from "vscode";
 import { AltimateCodeChatService } from "../../services/altimateCodeChatService";
 import { RunFailureNotifier } from "../../services/runFailureNotifier";
 import { RunHistoryService } from "../../services/runHistoryService";
@@ -13,7 +13,7 @@ const FIX = "Fix with Altimate Code";
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
 describe("RunFailureNotifier", () => {
-  const originalGetConfiguration = workspace.getConfiguration;
+  let getConfiguration: jest.SpiedFunction<typeof workspace.getConfiguration>;
   let setting: boolean | undefined;
   let runHistoryService: RunHistoryService;
   let chatService: { openChat: jest.Mock };
@@ -33,11 +33,12 @@ describe("RunFailureNotifier", () => {
 
   beforeEach(() => {
     setting = undefined;
-    (workspace as any).getConfiguration = jest.fn().mockReturnValue({
-      get: jest.fn((key: string) =>
-        key === "enableFailureNotifications" ? setting : undefined,
-      ),
-    });
+    getConfiguration = jest
+      .spyOn(workspace, "getConfiguration")
+      .mockReturnValue({
+        get: (key: string) =>
+          key === "enableFailureNotifications" ? setting : undefined,
+      } as unknown as WorkspaceConfiguration);
     showErrorMessage = window.showErrorMessage as unknown as jest.Mock;
     showErrorMessage.mockReset();
     showErrorMessage.mockResolvedValue(undefined);
@@ -55,7 +56,7 @@ describe("RunFailureNotifier", () => {
   afterEach(() => {
     notifier.dispose();
     runHistoryService.dispose();
-    (workspace as any).getConfiguration = originalGetConfiguration;
+    getConfiguration.mockRestore();
   });
 
   describe("run failures (run_results.json)", () => {
@@ -129,6 +130,11 @@ describe("RunFailureNotifier", () => {
           beside: true,
         }),
       );
+      const { initialMessage } = chatService.openChat.mock.calls[0][0];
+      expect(initialMessage).toContain("dbt run --select my_model");
+      expect(initialMessage).toContain("`my_model`: boom");
+      expect(initialMessage).toContain("**Errors (1):**");
+      expect(initialMessage).not.toContain("ok_model");
     });
   });
 
@@ -160,6 +166,9 @@ describe("RunFailureNotifier", () => {
       expect(chatService.openChat).toHaveBeenCalledWith(
         expect.objectContaining({ title: "Fix: dbt run", beside: true }),
       );
+      const { initialMessage } = chatService.openChat.mock.calls[0][0];
+      expect(initialMessage).toContain("dbt command `dbt run` failed");
+      expect(initialMessage).toContain("parse error");
     });
 
     it("does nothing when the notification is dismissed", async () => {

@@ -12,8 +12,6 @@ import { existsSync, readFileSync } from "fs";
 import { inject } from "inversify";
 import { basename } from "path";
 import {
-  CancellationTokenSource,
-  CodeLens,
   commands,
   CommentReply,
   CommentThread,
@@ -216,24 +214,10 @@ export class VSCodeCommands implements Disposable {
             }
           }
 
-          // If ctes not provided (command palette), re-detect from CodeLens provider
+          // If ctes not provided (command palette), detect them here. This
+          // works even when the CTE code lenses are turned off.
           if (!ctes) {
-            const cts = new CancellationTokenSource();
-            // `provideCodeLenses` returns `CodeLens[] | Thenable<CodeLens[]>`;
-            // `await` handles all three (sync array, Promise, custom Thenable).
-            const resolved = await this.cteCodeLensProvider.provideCodeLenses(
-              document,
-              cts.token,
-            );
-            cts.dispose();
-            // Extract CteInfo from CodeLens arguments (index 1 is the ctes array)
-            const profileLens = resolved.find(
-              (cl: CodeLens) =>
-                cl.command?.command === "dbtPowerUser.profileCtes",
-            );
-            ctes = profileLens?.command?.arguments?.[1] as
-              | CteInfo[]
-              | undefined;
+            ctes = this.cteCodeLensProvider.findCtes(document);
 
             if (!ctes || ctes.length === 0) {
               window.showInformationMessage(

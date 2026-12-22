@@ -164,7 +164,7 @@ This page provides a comprehensive overview of all available configuration setti
 
 - **Type**: boolean
 - **Default**: true
-- **Description**: Show a notification with a **Fix with Altimate Code** button when a dbt command fails. Failures still appear in the terminal output and in Run History when this is off.
+- **Description**: Show a notification with a **Fix with Altimate Code** button when a dbt command such as `run`, `build` or `test` fails. Other **Fix with Altimate Code** notifications, such as SQL validation errors, are not affected. Failures still appear in the terminal output and in Run History when this is off.
 
 #### dbt.enableCteCodeLens
 

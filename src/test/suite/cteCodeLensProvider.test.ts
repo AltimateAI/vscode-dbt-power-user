@@ -1,6 +1,14 @@
 import { DBTTerminal } from "@altimateai/dbt-integration";
 import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
-import { Position, TextDocument, workspace } from "vscode";
+import {
+  CancellationToken,
+  CodeLens,
+  ConfigurationChangeEvent,
+  Position,
+  TextDocument,
+  workspace,
+  WorkspaceConfiguration,
+} from "vscode";
 import {
   CteCodeLensProvider,
   CteInfo,
@@ -1765,35 +1773,42 @@ select * from renamed`;
     const sql = `with orders as (
       select * from raw_orders
     ) select * from orders`;
-    const originalGetConfiguration = workspace.getConfiguration;
+    const token = {} as CancellationToken;
+    let getConfiguration: jest.SpiedFunction<typeof workspace.getConfiguration>;
 
     const setCteCodeLensSetting = (value: boolean | undefined) => {
-      (workspace as any).getConfiguration = jest.fn().mockReturnValue({
-        get: jest.fn((key: string) =>
-          key === "enableCteCodeLens" ? value : undefined,
-        ),
-      });
+      getConfiguration.mockReturnValue({
+        get: (key: string) => (key === "enableCteCodeLens" ? value : undefined),
+      } as unknown as WorkspaceConfiguration);
     };
+
+    const lensesFor = (document: TextDocument) =>
+      provider.provideCodeLenses(document, token) as CodeLens[];
 
     const latestConfigListener = () => {
-      const calls = (workspace.onDidChangeConfiguration as jest.Mock).mock
-        .calls;
-      return calls[calls.length - 1][0] as (e: {
-        affectsConfiguration: (section: string) => boolean;
-      }) => void;
+      const calls = jest.mocked(workspace.onDidChangeConfiguration).mock.calls;
+      return calls[calls.length - 1][0] as (
+        e: ConfigurationChangeEvent,
+      ) => void;
     };
 
+    const configChange = (changed: string): ConfigurationChangeEvent => ({
+      affectsConfiguration: (section) => section === changed,
+    });
+
+    beforeEach(() => {
+      getConfiguration = jest.spyOn(workspace, "getConfiguration");
+    });
+
     afterEach(() => {
-      (workspace as any).getConfiguration = originalGetConfiguration;
+      getConfiguration.mockRestore();
     });
 
     it("shows Execute CTE and Profile CTEs when the setting is unset", () => {
       setCteCodeLensSetting(undefined);
-      const lenses = provider.provideCodeLenses(
-        createMockDocument(sql),
-        {} as any,
-      ) as any[];
-      expect(lenses.map((l) => l.command.command)).toEqual([
+      expect(
+        lensesFor(createMockDocument(sql)).map((l) => l.command?.command),
+      ).toEqual([
         "dbtPowerUser.runCteWithDependencies",
         "dbtPowerUser.profileCtes",
       ]);
@@ -1801,57 +1816,55 @@ select * from renamed`;
 
     it("shows the lenses when the setting is true", () => {
       setCteCodeLensSetting(true);
-      const lenses = provider.provideCodeLenses(
-        createMockDocument(sql),
-        {} as any,
-      ) as any[];
-      expect(lenses).toHaveLength(2);
+      expect(lensesFor(createMockDocument(sql))).toHaveLength(2);
     });
 
     it("returns no lenses when the setting is false", () => {
       setCteCodeLensSetting(false);
-      const lenses = provider.provideCodeLenses(
-        createMockDocument(sql),
-        {} as any,
-      ) as any[];
-      expect(lenses).toEqual([]);
+      expect(lensesFor(createMockDocument(sql))).toEqual([]);
     });
 
     it("follows a setting change without re-creating the provider", () => {
       const document = createMockDocument(sql);
       setCteCodeLensSetting(false);
-      expect(provider.provideCodeLenses(document, {} as any)).toEqual([]);
+      expect(lensesFor(document)).toEqual([]);
       setCteCodeLensSetting(true);
-      expect(
-        provider.provideCodeLenses(document, {} as any) as any[],
-      ).toHaveLength(2);
+      expect(lensesFor(document)).toHaveLength(2);
+    });
+
+    it("still finds CTEs for the Profile CTEs command when the setting is false", () => {
+      setCteCodeLensSetting(false);
+      const ctes = provider.findCtes(createMockDocument(sql));
+      expect(ctes.map((cte) => cte.name)).toEqual(["orders"]);
+    });
+
+    it("finds no CTEs in a non-SQL document", () => {
+      setCteCodeLensSetting(false);
+      expect(provider.findCtes(createMockDocument(sql, "yaml"))).toEqual([]);
     });
 
     it("refreshes lenses when dbt.enableCteCodeLens changes", () => {
       const onChange = jest.fn();
       provider.onDidChangeCodeLenses(onChange);
-      latestConfigListener()({
-        affectsConfiguration: (section) => section === "dbt.enableCteCodeLens",
-      });
+      latestConfigListener()(configChange("dbt.enableCteCodeLens"));
       expect(onChange).toHaveBeenCalledTimes(1);
     });
 
     it("does not refresh lenses for unrelated setting changes", () => {
       const onChange = jest.fn();
       provider.onDidChangeCodeLenses(onChange);
-      latestConfigListener()({
-        affectsConfiguration: (section) => section === "dbt.queryLimit",
-      });
+      latestConfigListener()(configChange("dbt.queryLimit"));
       expect(onChange).not.toHaveBeenCalled();
     });
 
-    it("stops refreshing after dispose", () => {
-      const onChange = jest.fn();
-      provider.onDidChangeCodeLenses(onChange);
-      const listener = latestConfigListener();
-      provider.dispose();
-      listener({ affectsConfiguration: () => true });
-      expect(onChange).not.toHaveBeenCalled();
+    it("releases its configuration listener on dispose", () => {
+      const configListener = { dispose: jest.fn() };
+      jest
+        .mocked(workspace.onDidChangeConfiguration)
+        .mockReturnValueOnce(configListener);
+      const ownProvider = new CteCodeLensProvider(mockDBTTerminal);
+      ownProvider.dispose();
+      expect(configListener.dispose).toHaveBeenCalledTimes(1);
     });
   });
 });
