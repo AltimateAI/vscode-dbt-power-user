@@ -276,6 +276,7 @@ const DeferToProduction = (): JSX.Element => {
               {dbtIntegrationMode !== DbtIntegrationMode.CLOUD ? (
                 <>
                   <ManifestSelection
+                    projectSelection={projectSelection}
                     fetchingProjectIntegrations={fetchingProjectIntegrations}
                     dbtProjectRoot={dbtProjectRoot}
                     manifestPathForDeferral={manifestPathForDeferral}

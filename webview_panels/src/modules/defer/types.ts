@@ -20,6 +20,7 @@ export interface DeferToProductionProps {
 }
 
 export interface ManifestSelectionProps {
+  projectSelection: React.RefObject<number>;
   fetchingProjectIntegrations: boolean;
   dbtProjectRoot: string;
   manifestPathForDeferral?: string;

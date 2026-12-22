@@ -18,6 +18,7 @@ import classes from "./defer.module.scss";
 import { ManifestSelectionProps } from "./types";
 
 export const ManifestSelection = ({
+  projectSelection,
   dbtProjectRoot,
   manifestPathType,
   manifestPathForDeferral,
@@ -29,7 +30,8 @@ export const ManifestSelection = ({
 }: ManifestSelectionProps): JSX.Element => {
   const updateConfigWithManifestPath = async (path: string) => {
     panelLogger.info("updating defer config for manifest path", path);
-    const response = await executeRequestInSync("updateDeferConfig", {
+    const selection = projectSelection.current;
+    const response = (await executeRequestInSync("updateDeferConfig", {
       config: [
         {
           key: "manifestPathForDeferral",
@@ -42,8 +44,16 @@ export const ManifestSelection = ({
         },
       ],
       projectRoot: dbtProjectRoot,
-    });
-    if (!(response as { updated: boolean }).updated) {
+    })) as { updated: boolean; deferToProduction: boolean };
+    if (selection !== projectSelection.current) {
+      return;
+    }
+    if (response.updated) {
+      setDeferState((prevState) => ({
+        ...prevState,
+        deferToProduction: response.deferToProduction,
+      }));
+    } else {
       setDeferState((prevState) => ({
         ...prevState,
         manifestPathForDeferral,

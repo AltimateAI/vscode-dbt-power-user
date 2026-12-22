@@ -242,6 +242,7 @@ export class InsightsPanel extends AltimateWebviewProvider {
       }
 
       if (syncRequestId) {
+        const deferToProduction = !!project?.getDeferConfig().deferToProduction;
         const enabling = updateConfigs.some(
           ({ key, value }) => key === "deferToProduction" && value === true,
         );
@@ -249,7 +250,8 @@ export class InsightsPanel extends AltimateWebviewProvider {
           command: "response",
           syncRequestId,
           data: {
-            updated: !enabling || !!project?.getDeferConfig().deferToProduction,
+            updated: !enabling || deferToProduction,
+            deferToProduction,
           },
         });
       }

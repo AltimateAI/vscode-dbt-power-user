@@ -717,7 +717,7 @@ describe("reads in the extension pass the project, file or folder", () => {
     expect(panel.sendResponseToWebview).toHaveBeenCalledWith({
       command: "response",
       syncRequestId: "missing",
-      data: { updated: false },
+      data: { updated: false, deferToProduction: false },
     });
 
     await panel.updateDeferConfig("favor", {
@@ -727,7 +727,7 @@ describe("reads in the extension pass the project, file or folder", () => {
     expect(panel.sendResponseToWebview).toHaveBeenCalledWith({
       command: "response",
       syncRequestId: "favor",
-      data: { updated: true },
+      data: { updated: true, deferToProduction: false },
     });
 
     applyDeferConfig.mockImplementationOnce(async () => {
@@ -738,7 +738,23 @@ describe("reads in the extension pass the project, file or folder", () => {
     expect(panel.sendResponseToWebview).toHaveBeenCalledWith({
       command: "response",
       syncRequestId: "repaired",
-      data: { updated: true },
+      data: { updated: true, deferToProduction: true },
+    });
+
+    applyDeferConfig.mockImplementationOnce(async () => {
+      effective.deferToProduction = false;
+    });
+    await panel.updateDeferConfig("invalidFolder", {
+      projectRoot: DBT_FOLDER,
+      config: [
+        { key: "manifestPathForDeferral", value: "empty" },
+        { key: "manifestPathType", value: "local" },
+      ],
+    });
+    expect(panel.sendResponseToWebview).toHaveBeenCalledWith({
+      command: "response",
+      syncRequestId: "invalidFolder",
+      data: { updated: true, deferToProduction: false },
     });
   });
 
