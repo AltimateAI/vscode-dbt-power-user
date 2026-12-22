@@ -64,18 +64,33 @@ export const ManifestSelection = ({
 
   const handleManifestPathTypeChange = async (option: ManifestPathType) => {
     const selection = projectSelection.current;
+    let response: UpdateDeferConfigResponse | undefined;
     if (option === ManifestPathType.REMOTE) {
       await setProjectIntegrations();
+      if (dbtCoreIntegrationId) {
+        response = (await executeRequestInSync("updateDeferConfig", {
+          config: [
+            {
+              key: "manifestPathType",
+              value: option,
+            },
+          ],
+          projectRoot: dbtProjectRoot,
+        })) as UpdateDeferConfigResponse;
+      }
     }
-    let response: UpdateDeferConfigResponse | undefined;
-    if (
-      (option === ManifestPathType.REMOTE && !!dbtCoreIntegrationId) ||
-      (option === ManifestPathType.LOCAL && !!manifestPathForDeferral)
-    ) {
-      response = (await executeRequestInSync("updateDeferConfig", {
-        config: [{ key: "manifestPathType", value: option }],
-        projectRoot: dbtProjectRoot,
-      })) as UpdateDeferConfigResponse;
+    if (option === ManifestPathType.LOCAL) {
+      if (manifestPathForDeferral) {
+        response = (await executeRequestInSync("updateDeferConfig", {
+          config: [
+            {
+              key: "manifestPathType",
+              value: option,
+            },
+          ],
+          projectRoot: dbtProjectRoot,
+        })) as UpdateDeferConfigResponse;
+      }
     }
     if (selection !== projectSelection.current) {
       return;
@@ -112,7 +127,7 @@ export const ManifestSelection = ({
       ],
       projectRoot: dbtProjectRoot,
     })) as UpdateDeferConfigResponse;
-    if (selection !== projectSelection.current || !response.updated) {
+    if (selection !== projectSelection.current) {
       return;
     }
     setDeferState((prevState) => ({

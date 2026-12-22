@@ -147,6 +147,16 @@ const DeferToProduction = (): JSX.Element => {
     });
   }, [dbtProjectRoot]);
 
+  const updateDeferAndFavorState = ({
+    key,
+    value,
+  }: {
+    key: string;
+    value: boolean;
+  }) => {
+    setDeferState((prevState) => ({ ...prevState, [key]: value }));
+  };
+
   const handleStateChange = async (
     event: React.ChangeEvent<HTMLInputElement>,
   ) => {
@@ -164,11 +174,11 @@ const DeferToProduction = (): JSX.Element => {
       projectRoot: dbtProjectRoot,
     })) as UpdateDeferConfigResponse;
     if (selection === projectSelection.current && response.updated) {
-      setDeferState((prevState) => ({
-        ...prevState,
-        [name]: checked,
-        deferToProduction: response.deferToProduction,
-      }));
+      updateDeferAndFavorState({ key: name, value: checked });
+      updateDeferAndFavorState({
+        key: "deferToProduction",
+        value: response.deferToProduction,
+      });
     }
   };
 
