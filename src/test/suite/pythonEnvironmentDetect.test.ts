@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
-import { window, workspace } from "vscode";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { commands, window, workspace } from "vscode";
 import { PythonEnvironment } from "../../dbt_client/pythonEnvironment";
 
 /**
@@ -144,6 +147,98 @@ describe("PythonEnvironment.pythonPath override guard", () => {
 
     expect(env.pythonPath).toBe("python3");
     expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("strips one matching pair of quotes around an interpreter path", () => {
+    setOverride(`"${process.execPath}"`);
+
+    expect(env.pythonPath).toBe(process.execPath);
+    expect(env.pythonPathFromOverride).toBe(true);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("expands a leading ~ in an override path to the home directory", () => {
+    const dir = fs.mkdtempSync(
+      path.join(os.homedir(), ".dbt-python-override-"),
+    );
+    try {
+      const interpreter = path.join(dir, "bin", "python");
+      fs.mkdirSync(path.dirname(interpreter), { recursive: true });
+      fs.writeFileSync(interpreter, "");
+      const relative = path
+        .relative(os.homedir(), interpreter)
+        .split(path.sep)
+        .join("/");
+      setOverride(`~/${relative}`);
+
+      expect(env.pythonPath).toBe(interpreter);
+      expect(env.pythonPathFromOverride).toBe(true);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a directory after expanding the home shortcut", () => {
+    setOverride("~/");
+
+    expect(env.pythonPath).toBe(FALLBACK);
+    expect(env.pythonPathFromOverride).toBe(false);
+    expect(window.showWarningMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers only the setting when there is no fallback interpreter", () => {
+    (env as any).executionDetails.getPythonPath = () => "";
+    setOverride("/no/such/python/binary");
+
+    expect(env.pythonPath).toBe("");
+    expect(window.showWarningMessage).toHaveBeenCalledWith(
+      "dbt.dbtPythonPathOverride points to /no/such/python/binary, which isn't a usable interpreter. No fallback interpreter is available.",
+      "Open setting",
+    );
+  });
+
+  it("tells the user once when an override is not usable, with fix actions", async () => {
+    setOverride("/no/such/python/binary");
+
+    expect(env.pythonPath).toBe(FALLBACK);
+    expect(env.pythonPath).toBe(FALLBACK);
+    expect(window.showWarningMessage).toHaveBeenCalledTimes(1);
+    expect(window.showWarningMessage).toHaveBeenCalledWith(
+      `dbt.dbtPythonPathOverride points to /no/such/python/binary, which isn't a usable interpreter; using ${FALLBACK} instead.`,
+      "Open setting",
+      "Select Python interpreter",
+    );
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens the setting from the invalid override notification", async () => {
+    setOverride("/no/such/python/binary");
+    (window.showWarningMessage as jest.Mock).mockReturnValueOnce(
+      Promise.resolve("Open setting"),
+    );
+
+    expect(env.pythonPath).toBe(FALLBACK);
+    await Promise.resolve();
+
+    expect(commands.executeCommand).toHaveBeenCalledWith(
+      "workbench.action.openSettings",
+      "dbt.dbtPythonPathOverride",
+    );
+  });
+
+  it("selects another interpreter from the invalid override notification", async () => {
+    setOverride("/no/such/python/binary");
+    (window.showWarningMessage as jest.Mock).mockReturnValueOnce(
+      Promise.resolve("Select Python interpreter"),
+    );
+
+    expect(env.pythonPath).toBe(FALLBACK);
+    await Promise.resolve();
+
+    expect(commands.executeCommand).toHaveBeenCalledWith(
+      "python.setInterpreter",
+    );
   });
 
   it("ignores the leaked probe-fragment value and falls back, with telemetry", () => {

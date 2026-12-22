@@ -1,7 +1,8 @@
 import { DBTTerminal, EnvironmentVariables } from "@altimateai/dbt-integration";
 import { execFile } from "child_process";
-import { existsSync, realpathSync } from "fs";
+import { existsSync, realpathSync, statSync } from "fs";
 import { inject } from "inversify";
+import { homedir } from "os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "path";
 import {
   commands,
@@ -70,6 +71,28 @@ export enum PythonInterpreterPromptAnswer {
   RELOAD = "Reload window",
   KEEP_FALLBACK = "Keep using it",
   SELECT_ANOTHER = "Select another",
+}
+
+/**
+ * Normalize a user-supplied `dbt.dbtPythonPathOverride`: trim whitespace, strip
+ * one matching pair of surrounding quotes, and expand a leading `~` to the
+ * home directory. Invalid values are still rejected by the caller.
+ */
+export function normalizeInterpreterOverride(value: string): string {
+  let normalized = String(value ?? "").trim();
+  if (normalized.length >= 2) {
+    const quote = normalized[0];
+    if ((quote === '"' || quote === "'") && normalized.endsWith(quote)) {
+      normalized = normalized.slice(1, -1);
+    }
+  }
+  if (normalized === "~") {
+    return homedir();
+  }
+  if (normalized.startsWith("~/") || normalized.startsWith("~\\")) {
+    return join(homedir(), normalized.slice(2));
+  }
+  return normalized;
 }
 
 /** Where a Python that imports dbt was found, in the order the places are tried. */
@@ -304,14 +327,20 @@ export class PythonEnvironment {
   /** `dbt.dbtPythonPathOverride` set for `folder` when it names a usable
    * interpreter, else the Python extension's interpreter for that folder. */
   private interpreterFor(folder: WorkspaceFolder | undefined): string {
-    const override = this.getResolvedConfigValue(
+    const configuredOverride = this.getResolvedConfigValue(
       "dbtPythonPathOverride",
       folder,
     );
+    const override = configuredOverride
+      ? normalizeInterpreterOverride(configuredOverride)
+      : "";
+    if (override && this.isUsableInterpreterOverride(override)) {
+      return override;
+    }
+    const selected = this.executionDetails!.getPythonPath(folder?.uri);
+    const fallback =
+      this.fallback?.missing === selected ? this.fallback.path : selected;
     if (override) {
-      if (this.isUsableInterpreterOverride(override)) {
-        return override;
-      }
       // Self-heal already-poisoned configs: a value persisted by an earlier
       // buggy terminal probe (e.g. a leaked command-echo fragment) would
       // otherwise poison every dbt/pip invocation as "Command not found".
@@ -325,16 +354,39 @@ export class PythonEnvironment {
           `Ignoring invalid dbtPythonPathOverride (not a usable interpreter): ${override}`,
           true,
         );
+        this.notifyInvalidOverride(override, fallback);
       }
     }
-    const selected = this.executionDetails!.getPythonPath(folder?.uri);
-    return this.fallback?.missing === selected ? this.fallback.path : selected;
+    return fallback;
+  }
+
+  private notifyInvalidOverride(override: string, fallback: string): void {
+    const message = `dbt.dbtPythonPathOverride points to ${override}, which isn't a usable interpreter`;
+    void window
+      .showWarningMessage(
+        fallback
+          ? `${message}; using ${fallback} instead.`
+          : `${message}. No fallback interpreter is available.`,
+        PythonInterpreterPromptAnswer.OPEN_SETTING,
+        ...(fallback ? [PythonInterpreterPromptAnswer.SELECT] : []),
+      )
+      .then((answer) => {
+        if (answer === PythonInterpreterPromptAnswer.OPEN_SETTING) {
+          commands.executeCommand(
+            "workbench.action.openSettings",
+            "dbt.dbtPythonPathOverride",
+          );
+        } else if (answer === PythonInterpreterPromptAnswer.SELECT) {
+          commands.executeCommand("python.setInterpreter");
+        }
+      });
   }
 
   /** Whether `pythonPath` is `dbt.dbtPythonPathOverride` rather than the
    * Python extension's interpreter. */
   public get pythonPathFromOverride(): boolean {
-    const override = this.getResolvedConfigValue("dbtPythonPathOverride");
+    const configured = this.getResolvedConfigValue("dbtPythonPathOverride");
+    const override = configured ? normalizeInterpreterOverride(configured) : "";
     return Boolean(override) && this.isUsableInterpreterOverride(override);
   }
 
@@ -342,15 +394,19 @@ export class PythonEnvironment {
    * Whether a user-supplied dbtPythonPathOverride is something we can actually
    * invoke. Two valid shapes:
    *  - a bare command resolved via PATH ("python", "python3", "python3.11")
-   *  - a filesystem path (absolute or containing a separator) that exists
+   *  - a filesystem path that resolves to a regular file
    * Anything else (shell noise, a leaked probe fragment) is rejected so it can
    * never be used as the interpreter.
    */
   private isUsableInterpreterOverride(value: string): boolean {
-    if (/^[\w.+-]+$/.test(value)) {
-      return true;
+    if (!isAbsolute(value) && !/[\\/]/.test(value)) {
+      return value !== "." && value !== ".." && /^[\w.+-]+$/.test(value);
     }
-    return (isAbsolute(value) || /[\\/]/.test(value)) && existsSync(value);
+    try {
+      return statSync(value).isFile();
+    } catch {
+      return false;
+    }
   }
 
   /**
@@ -371,11 +427,16 @@ export class PythonEnvironment {
     // the setting helps. A folder of a multi-root workspace can set its own.
     if (
       this.executionDetails !== undefined &&
-      [undefined, ...(workspace.workspaceFolders ?? [])].some(
-        (folder) =>
-          this.getResolvedConfigValue("dbtPythonPathOverride", folder) ===
-          interpreterPath,
-      )
+      [undefined, ...(workspace.workspaceFolders ?? [])].some((folder) => {
+        const configured = this.getResolvedConfigValue(
+          "dbtPythonPathOverride",
+          folder,
+        );
+        return (
+          Boolean(configured) &&
+          normalizeInterpreterOverride(configured) === interpreterPath
+        );
+      })
     ) {
       const answer = await window.showErrorMessage(
         withHeldNote(
@@ -655,7 +716,8 @@ export class PythonEnvironment {
     if (mode !== "core" && mode !== "corecommand") {
       return undefined;
     }
-    const override = this.getResolvedConfigValue("dbtPythonPathOverride");
+    const configured = this.getResolvedConfigValue("dbtPythonPathOverride");
+    const override = configured ? normalizeInterpreterOverride(configured) : "";
     if (override && this.isUsableInterpreterOverride(override)) {
       return undefined;
     }
@@ -782,9 +844,8 @@ export class PythonEnvironment {
 
   /** Whether `dbt.dbtPythonPathOverride` gives the interpreter for `folder`. */
   private overrideInUse(folder: WorkspaceFolder | undefined): boolean {
-    const override = this.getResolvedConfigValue(
-      "dbtPythonPathOverride",
-      folder,
+    const override = normalizeInterpreterOverride(
+      this.getResolvedConfigValue("dbtPythonPathOverride", folder) ?? "",
     );
     return Boolean(override) && this.isUsableInterpreterOverride(override);
   }
