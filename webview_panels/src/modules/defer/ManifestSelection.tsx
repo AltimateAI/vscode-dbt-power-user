@@ -15,7 +15,7 @@ import {
 } from "../app/requestExecutor";
 import { ManifestPathType } from "./constants";
 import classes from "./defer.module.scss";
-import { ManifestSelectionProps } from "./types";
+import { ManifestSelectionProps, UpdateDeferConfigResponse } from "./types";
 
 export const ManifestSelection = ({
   projectSelection,
@@ -44,7 +44,7 @@ export const ManifestSelection = ({
         },
       ],
       projectRoot: dbtProjectRoot,
-    })) as { updated: boolean; deferToProduction: boolean };
+    })) as UpdateDeferConfigResponse;
     if (selection !== projectSelection.current) {
       return;
     }
@@ -63,36 +63,28 @@ export const ManifestSelection = ({
   };
 
   const handleManifestPathTypeChange = async (option: ManifestPathType) => {
+    const selection = projectSelection.current;
     if (option === ManifestPathType.REMOTE) {
       await setProjectIntegrations();
-      if (dbtCoreIntegrationId) {
-        await executeRequestInSync("updateDeferConfig", {
-          config: [
-            {
-              key: "manifestPathType",
-              value: option,
-            },
-          ],
-          projectRoot: dbtProjectRoot,
-        });
-      }
     }
-    if (option === ManifestPathType.LOCAL) {
-      if (manifestPathForDeferral) {
-        await executeRequestInSync("updateDeferConfig", {
-          config: [
-            {
-              key: "manifestPathType",
-              value: option,
-            },
-          ],
-          projectRoot: dbtProjectRoot,
-        });
-      }
+    let response: UpdateDeferConfigResponse | undefined;
+    if (
+      (option === ManifestPathType.REMOTE && !!dbtCoreIntegrationId) ||
+      (option === ManifestPathType.LOCAL && !!manifestPathForDeferral)
+    ) {
+      response = (await executeRequestInSync("updateDeferConfig", {
+        config: [{ key: "manifestPathType", value: option }],
+        projectRoot: dbtProjectRoot,
+      })) as UpdateDeferConfigResponse;
+    }
+    if (selection !== projectSelection.current) {
+      return;
     }
     setDeferState((prevState) => ({
       ...prevState,
       manifestPathType: option,
+      deferToProduction:
+        response?.deferToProduction ?? prevState.deferToProduction,
     }));
   };
 
@@ -100,13 +92,14 @@ export const ManifestSelection = ({
     label: string;
     value: number;
   }) => {
+    const selection = projectSelection.current;
     await executeRequestInSync("testRemoteManifest", {
       dbtCoreIntegrationId: selectedOption.value,
     });
     executeRequestInAsync("showInformationMessage", {
       infoMessage: `Project integration connected successfully!`,
     });
-    await executeRequestInSync("updateDeferConfig", {
+    const response = (await executeRequestInSync("updateDeferConfig", {
       config: [
         {
           key: "manifestPathType",
@@ -118,9 +111,13 @@ export const ManifestSelection = ({
         },
       ],
       projectRoot: dbtProjectRoot,
-    });
+    })) as UpdateDeferConfigResponse;
+    if (selection !== projectSelection.current || !response.updated) {
+      return;
+    }
     setDeferState((prevState) => ({
       ...prevState,
+      deferToProduction: response.deferToProduction,
       dbtCoreIntegrationId: selectedOption.value,
     }));
   };

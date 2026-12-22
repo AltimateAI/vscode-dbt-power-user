@@ -28,6 +28,7 @@ import {
   DbtIntegrationMode,
   DbtProject,
   DeferToProductionProps,
+  UpdateDeferConfigResponse,
 } from "./types";
 
 const DefaultDeferState = {
@@ -146,23 +147,13 @@ const DeferToProduction = (): JSX.Element => {
     });
   }, [dbtProjectRoot]);
 
-  const updateDeferAndFavorState = ({
-    key,
-    value,
-  }: {
-    key: string;
-    value: boolean;
-  }) => {
-    setDeferState((prevState) => ({ ...prevState, [key]: value }));
-  };
-
   const handleStateChange = async (
     event: React.ChangeEvent<HTMLInputElement>,
   ) => {
     const { checked, name } = event.target;
     const selection = projectSelection.current;
     panelLogger.log("dbtProjectRoot", dbtProjectRoot);
-    const response = await executeRequestInSync("updateDeferConfig", {
+    const response = (await executeRequestInSync("updateDeferConfig", {
       config: [
         {
           key: name,
@@ -171,12 +162,13 @@ const DeferToProduction = (): JSX.Element => {
         },
       ],
       projectRoot: dbtProjectRoot,
-    });
-    if (
-      selection === projectSelection.current &&
-      (response as { updated: boolean }).updated
-    ) {
-      updateDeferAndFavorState({ key: name, value: checked });
+    })) as UpdateDeferConfigResponse;
+    if (selection === projectSelection.current && response.updated) {
+      setDeferState((prevState) => ({
+        ...prevState,
+        [name]: checked,
+        deferToProduction: response.deferToProduction,
+      }));
     }
   };
 
