@@ -661,7 +661,10 @@ describe("the preview provider, when the manifest changes", () => {
     expect(refreshed).toEqual([uri.toString()]);
 
     await provider.provideTextDocumentContent(uri, token);
+    window.visibleTextEditors = [{ document: { uri } } as TextEditor];
+    visible.fire(window.visibleTextEditors);
     openDocuments.pop();
+    window.visibleTextEditors = [];
     visible.fire([]);
     canUseNode = true;
     manifestChanged.fire({});
@@ -669,6 +672,106 @@ describe("the preview provider, when the manifest changes", () => {
     opened.fire({ uri } as TextDocument);
     expect(refreshed).toHaveLength(1);
     provider.dispose();
+  });
+
+  describe("as it moves on and off screen", () => {
+    let opened: EventEmitter<TextDocument>;
+    let visible: EventEmitter<readonly TextEditor[]>;
+    let edited: EventEmitter<{ document: { uri: Uri } }>;
+    let uri: Uri;
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+      opened = new EventEmitter();
+      visible = new EventEmitter();
+      edited = new EventEmitter();
+      uri = asUri(previewFile);
+      jest
+        .mocked(workspace.onDidOpenTextDocument)
+        .mockImplementationOnce(opened.event);
+      jest
+        .mocked(window.onDidChangeVisibleTextEditors)
+        .mockImplementationOnce(visible.event);
+      jest
+        .mocked(workspace.onDidChangeTextDocument)
+        .mockImplementationOnce(edited.event as never);
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+      window.visibleTextEditors = [];
+    });
+
+    const show = (...uris: Uri[]) => {
+      window.visibleTextEditors = uris.map(
+        (uri) => ({ document: { uri } }) as TextEditor,
+      );
+      visible.fire(window.visibleTextEditors);
+    };
+
+    const edit = () => {
+      edited.fire({ document: { uri: uri.with({ scheme: "file" }) } });
+      jest.advanceTimersByTime(500);
+    };
+
+    const open = async (provider: SqlPreviewContentProvider) => {
+      await provider.provideTextDocumentContent(uri, token);
+      openDocuments.push({ uri, getText: () => "", isDirty: false });
+      opened.fire({ uri } as TextDocument);
+    };
+
+    it("refreshes a preview that comes back, and follows its edits again", async () => {
+      const { provider, refreshed } = createProvider();
+      await open(provider);
+      show(uri);
+      expect(refreshed).toEqual([]);
+
+      // Closed, or behind another tab. VS Code still has the document.
+      show();
+      edit();
+      expect(refreshed).toEqual([]);
+
+      show(uri);
+      show(uri);
+      expect(refreshed).toHaveLength(1);
+      edit();
+      expect(refreshed).toHaveLength(2);
+      provider.dispose();
+    });
+
+    it("follows a preview whose place on screen empties before it gets there", async () => {
+      const { provider, refreshed } = createProvider();
+      await open(provider);
+      show();
+      show(uri);
+      expect(refreshed).toEqual([]);
+      edit();
+      expect(refreshed).toHaveLength(1);
+      provider.dispose();
+    });
+
+    it("refreshes a preview that comes back after a request made while hidden", async () => {
+      const { provider, refreshed } = createProvider();
+      await open(provider);
+      show(uri);
+      show();
+      await provider.provideTextDocumentContent(uri, token);
+      show(uri);
+      expect(refreshed).toHaveLength(1);
+      provider.dispose();
+    });
+
+    it("follows a preview that is on screen from the start", () => {
+      openDocuments.push({ uri, getText: () => "", isDirty: false });
+      window.visibleTextEditors = [{ document: { uri } } as TextEditor];
+      const { provider, refreshed } = createProvider();
+      edit();
+      expect(refreshed).toHaveLength(1);
+      show();
+      edit();
+      expect(refreshed).toHaveLength(1);
+      provider.dispose();
+    });
   });
 
   it("drops a cancelled opening and its queued registration refresh", async () => {
