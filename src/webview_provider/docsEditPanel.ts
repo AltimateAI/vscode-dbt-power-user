@@ -321,6 +321,17 @@ export class DocsEditViewPanel implements WebviewViewProvider {
         }
         const { name, namespace, kwargs } = test.test_metadata;
         const fullName: string = namespace ? `${namespace}.${name}` : name;
+        const existingConfig = getColumnTestConfigFromYml(
+          existingModel?.tests ?? existingModel?.data_tests,
+          kwargs,
+          fullName,
+        );
+        if (existingConfig) {
+          return isRelationship(kwargs) || isAcceptedValues(kwargs)
+            ? { [fullName]: existingConfig }
+            : existingConfig;
+        }
+
         // Add extra config from external packages or test macros
         const testMetaKwargs = this.getTestMetadataKwArgs(kwargs, fullName);
         return testMetaKwargs || fullName;
@@ -402,35 +413,25 @@ export class DocsEditViewPanel implements WebviewViewProvider {
       const { name, namespace, kwargs } = test.test_metadata;
       const testFullName: string = namespace ? `${namespace}.${name}` : name;
 
-      const columnTestConfigFromYml = getColumnTestConfigFromYml(
-        existingColumn?.tests,
+      const existingConfig = getColumnTestConfigFromYml(
+        existingColumn?.tests ?? existingColumn?.data_tests,
         kwargs,
         testFullName,
       );
-      // If relationships test, set field and to
+      if (existingConfig) {
+        return isRelationship(kwargs) || isAcceptedValues(kwargs)
+          ? { [testFullName]: existingConfig }
+          : existingConfig;
+      }
+
+      // New relationship and accepted_values tests still use the existing format.
       if (isRelationship(kwargs)) {
         const { to, field } = kwargs;
-        return {
-          relationships: {
-            ...columnTestConfigFromYml,
-            field,
-            to,
-          },
-        };
+        return { relationships: { field, to } };
       }
 
-      // set values if test is accepted_values
       if (isAcceptedValues(kwargs)) {
-        return {
-          accepted_values: {
-            ...columnTestConfigFromYml,
-            values: kwargs.values,
-          },
-        };
-      }
-
-      if (columnTestConfigFromYml) {
-        return columnTestConfigFromYml;
+        return { accepted_values: { values: kwargs.values } };
       }
 
       // Add extra config from external packages or test macros

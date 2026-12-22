@@ -3,6 +3,7 @@ import {
   TestMetadataRelationships,
 } from "@altimateai/dbt-integration";
 import * as path from "path";
+import { isDeepStrictEqual } from "util";
 import {
   Disposable,
   FileSystemWatcher,
@@ -256,59 +257,44 @@ export const getColumnTestConfigFromYml = (
     | { [x: string]: unknown },
   testName: string,
 ) => {
-  const testsByTestName = allTests?.filter((t: any) => {
-    if (typeof t === "string") {
-      return t === testName;
-    }
-    const [key] = Object.keys(t);
-    return key === testName;
-  });
-
-  const testWithRightConfigValues = testsByTestName?.find((t: any) => {
-    if (typeof t === "string") {
-      return t === testName;
+  const matchingTest = allTests?.find((test) => {
+    if (typeof test === "string") {
+      return test === testName;
     }
 
+    const config = test?.[testName];
+    if (!config || typeof config !== "object") {
+      return false;
+    }
+
+    // dbt's manifest has flattened kwargs, but recent dbt YAML nests them.
+    const args = config.arguments ?? config;
     if (isRelationship(kwargs)) {
-      return (
-        kwargs.field === t.relationships.field &&
-        kwargs.to === t.relationships.to
-      );
+      return kwargs.field === args.field && kwargs.to === args.to;
     }
 
     if (isAcceptedValues(kwargs)) {
       return (
-        kwargs.values?.sort().toString() ===
-        t.accepted_values.values.sort().toString()
+        Array.isArray(kwargs.values) &&
+        Array.isArray(args.values) &&
+        isDeepStrictEqual([...kwargs.values].sort(), [...args.values].sort())
       );
     }
 
-    // For multiple tests with same name but diff config from  external packages like dbt_utils,
-    // match all the config values
+    // Multiple calls to the same generic test may have different arguments.
     const { model, column_name, ...rest } = kwargs;
-    return Object.entries(rest).every(([k, v]) => t[testName][k] === v);
+    return Object.entries(rest).every(([key, value]) =>
+      isDeepStrictEqual(args[key], value),
+    );
   });
 
-  if (isRelationship(kwargs)) {
-    return (
-      testWithRightConfigValues as
-        | { relationships: TestMetadataAcceptedValues }
-        | undefined
-    )?.["relationships"];
+  const config = matchingTest?.[testName];
+  if (isRelationship(kwargs) || isAcceptedValues(kwargs)) {
+    return config;
   }
 
-  if (isAcceptedValues(kwargs)) {
-    return (
-      testWithRightConfigValues as
-        | { accepted_values: TestMetadataAcceptedValues }
-        | undefined
-    )?.["accepted_values"];
-  }
-
-  if (testWithRightConfigValues?.[testName]) {
-    return {
-      [testName]: testWithRightConfigValues?.[testName],
-    };
+  if (config) {
+    return { [testName]: config };
   }
 };
 
