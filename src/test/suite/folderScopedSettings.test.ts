@@ -697,18 +697,49 @@ describe("reads in the extension pass the project, file or folder", () => {
     };
     const panel = Object.create(InsightsPanel.prototype);
     panel.dbtTerminal = { debug: jest.fn(), info: jest.fn(), error: jest.fn() };
-    const applyDeferConfig = jest.fn();
+    panel.sendResponseToWebview = jest.fn();
+    const effective = DeferConfig.createCoreDefaults();
+    const applyDeferConfig = jest
+      .fn<() => Promise<void>>()
+      .mockResolvedValue(undefined);
     panel.dbtProjectContainer = {
       findDBTProject: () => ({
         applyDeferConfig,
-        getDeferConfig: DeferConfig.createCoreDefaults,
+        getDeferConfig: () => effective,
       }),
     };
-    await panel.updateDeferConfig(undefined, {
+    const enable = {
       projectRoot: DBT_FOLDER,
       config: [{ key: "deferToProduction", value: true }],
-    });
+    };
+    await panel.updateDeferConfig("missing", enable);
     expect(applyDeferConfig).toHaveBeenCalledTimes(1);
+    expect(panel.sendResponseToWebview).toHaveBeenCalledWith({
+      command: "response",
+      syncRequestId: "missing",
+      data: { updated: false },
+    });
+
+    await panel.updateDeferConfig("favor", {
+      projectRoot: DBT_FOLDER,
+      config: [{ key: "favorState", value: true }],
+    });
+    expect(panel.sendResponseToWebview).toHaveBeenCalledWith({
+      command: "response",
+      syncRequestId: "favor",
+      data: { updated: true },
+    });
+
+    applyDeferConfig.mockImplementationOnce(async () => {
+      await Promise.resolve();
+      effective.deferToProduction = true;
+    });
+    await panel.updateDeferConfig("repaired", enable);
+    expect(panel.sendResponseToWebview).toHaveBeenCalledWith({
+      command: "response",
+      syncRequestId: "repaired",
+      data: { updated: true },
+    });
   });
 
   it("the Insights panel updates the defer config the project's folder holds", async () => {

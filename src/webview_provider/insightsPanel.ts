@@ -215,16 +215,6 @@ export class InsightsPanel extends AltimateWebviewProvider {
         .getConfiguration("dbt", workspaceFolder)
         .update("deferConfigPerProject", newConfig, target);
 
-      if (syncRequestId) {
-        this.sendResponseToWebview({
-          command: "response",
-          syncRequestId,
-          data: {
-            updated: true,
-          },
-        });
-      }
-
       const project = this.dbtProjectContainer.findDBTProject(
         Uri.file(params.projectRoot),
       );
@@ -239,7 +229,7 @@ export class InsightsPanel extends AltimateWebviewProvider {
         (newConfig[root].deferToProduction &&
           !project?.getDeferConfig().deferToProduction)
       ) {
-        window.withProgress(
+        await window.withProgress(
           {
             location: ProgressLocation.Notification,
             title: "Applying defer config...",
@@ -249,6 +239,19 @@ export class InsightsPanel extends AltimateWebviewProvider {
             await project?.applyDeferConfig();
           },
         );
+      }
+
+      if (syncRequestId) {
+        const enabling = updateConfigs.some(
+          ({ key, value }) => key === "deferToProduction" && value === true,
+        );
+        this.sendResponseToWebview({
+          command: "response",
+          syncRequestId,
+          data: {
+            updated: !enabling || !!project?.getDeferConfig().deferToProduction,
+          },
+        });
       }
     } catch (err) {
       this.dbtTerminal.error(
