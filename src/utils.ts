@@ -233,8 +233,10 @@ export const isRelationship = (
     | TestMetadataRelationships
     | TestMetadataAcceptedValues
     | { [x: string]: unknown },
+  testName?: string,
 ): metadata is TestMetadataRelationships => {
   return (
+    (testName === undefined || testName === "relationships") &&
     (metadata as TestMetadataRelationships).field !== undefined &&
     (metadata as TestMetadataRelationships).to !== undefined
   );
@@ -245,8 +247,12 @@ export const isAcceptedValues = (
     | TestMetadataRelationships
     | TestMetadataAcceptedValues
     | { [x: string]: unknown },
+  testName?: string,
 ): metadata is TestMetadataAcceptedValues => {
-  return (metadata as TestMetadataAcceptedValues).values !== undefined;
+  return (
+    (testName === undefined || testName === "accepted_values") &&
+    (metadata as TestMetadataAcceptedValues).values !== undefined
+  );
 };
 
 export const getColumnTestConfigFromYml = (
@@ -269,11 +275,11 @@ export const getColumnTestConfigFromYml = (
 
     // dbt's manifest has flattened kwargs, but recent dbt YAML nests them.
     const args = config.arguments ?? config;
-    if (isRelationship(kwargs)) {
+    if (isRelationship(kwargs, testName)) {
       return kwargs.field === args.field && kwargs.to === args.to;
     }
 
-    if (isAcceptedValues(kwargs)) {
+    if (isAcceptedValues(kwargs, testName)) {
       return (
         Array.isArray(kwargs.values) &&
         Array.isArray(args.values) &&
@@ -283,13 +289,15 @@ export const getColumnTestConfigFromYml = (
 
     // Multiple calls to the same generic test may have different arguments.
     const { model, column_name, ...rest } = kwargs;
-    return Object.entries(rest).every(([key, value]) =>
-      isDeepStrictEqual(args[key], value),
-    );
+    return config.arguments
+      ? isDeepStrictEqual(args, rest)
+      : Object.entries(rest).every(([key, value]) =>
+          isDeepStrictEqual(args[key], value),
+        );
   });
 
   const config = matchingTest?.[testName];
-  if (isRelationship(kwargs) || isAcceptedValues(kwargs)) {
+  if (isRelationship(kwargs, testName) || isAcceptedValues(kwargs, testName)) {
     return config;
   }
 

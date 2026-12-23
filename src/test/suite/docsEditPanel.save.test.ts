@@ -170,6 +170,180 @@ describe("the documentation editor's save", () => {
     },
   );
 
+  it.each(["tests", "data_tests"])(
+    "retains distinct custom tests with shared relationship-like or values-like arguments in %s",
+    async (key) => {
+      const patchPath = "models/schema.yml";
+      const cases = [
+        {
+          name: "relationships_where",
+          args: { to: "ref('customers')", field: "id" },
+          variants: [
+            { from_condition: "active" },
+            { from_condition: "archived" },
+          ],
+        },
+        {
+          name: "values_where",
+          args: { values: ["N", "F"] },
+          variants: [{ condition: "current" }, { condition: "historical" }],
+        },
+        {
+          name: "optional_filter",
+          args: { expression: "amount >= 0" },
+          variants: [{ condition: "current" }, {}],
+        },
+      ];
+      const definitions = cases.flatMap(({ name, args, variants }) =>
+        variants.map((variant, index) => ({
+          [`my_package.${name}`]: {
+            arguments: { ...args, ...variant },
+            config: { severity: index === 0 ? "warn" : "error" },
+          },
+        })),
+      );
+      const metadata = (column?: string) =>
+        cases.flatMap(({ name, args, variants }) =>
+          variants.map((variant) => ({
+            ...(column ? { column_name: column } : {}),
+            test_metadata: {
+              name,
+              namespace: "my_package",
+              kwargs: {
+                model: "orders",
+                ...(column ? { column_name: column } : {}),
+                ...args,
+                ...variant,
+              },
+            },
+          })),
+        );
+      writeFileSync(
+        path.join(root, patchPath),
+        stringify(
+          {
+            version: 2,
+            models: [
+              {
+                name: "orders",
+                [key]: definitions,
+                columns: [{ name: "language", [key]: definitions }],
+              },
+            ],
+          },
+          { aliasDuplicateObjects: false },
+        ),
+      );
+
+      await save(patchPath, {
+        columns: [{ name: "language" }],
+        updatedTests: [...metadata(), ...metadata("language")],
+      });
+      const { models } = parse(
+        readFileSync(path.join(root, patchPath), "utf8"),
+      );
+      expect(project.parseUnlessWatcherReports).toHaveBeenCalledTimes(1);
+      expect(models[0].description).toBe("One row per order.");
+      expect(models[0][key]).toEqual(definitions);
+      expect(models[0].columns[0][key]).toEqual(definitions);
+    },
+  );
+
+  it("does not rewrite new namespaced tests as built-ins", async () => {
+    const patchPath = "models/schema.yml";
+    writeFileSync(
+      path.join(root, patchPath),
+      stringify({
+        models: [{ name: "orders", columns: [{ name: "language" }] }],
+      }),
+    );
+    await save(patchPath, {
+      columns: [{ name: "language" }],
+      updatedTests: [
+        {
+          column_name: "language",
+          test_metadata: {
+            name: "accepted_values",
+            namespace: "my_package",
+            kwargs: {
+              model: "orders",
+              column_name: "language",
+              values: ["N"],
+              condition: "active",
+            },
+          },
+        },
+      ],
+    });
+    const { models } = parse(readFileSync(path.join(root, patchPath), "utf8"));
+    expect(project.parseUnlessWatcherReports).toHaveBeenCalledTimes(1);
+    expect(models[0].columns[0].data_tests).toEqual([
+      { "my_package.accepted_values": { values: ["N"], condition: "active" } },
+    ]);
+  });
+
+  it.each(["tests", "data_tests"])(
+    "preserves configuration when a built-in test is edited by its manifest key in %s",
+    async (key) => {
+      const patchPath = "models/schema.yml";
+      const config = {
+        arguments: { values: ["N"], quote: false },
+        config: { severity: "warn", where: "active" },
+      };
+      const original = {
+        column_name: "language",
+        test_metadata: {
+          name: "accepted_values",
+          kwargs: { model: "orders", column_name: "language", values: ["N"] },
+        },
+      };
+      const testKey = "accepted_values_orders_language_old";
+      Object.assign(panel, {
+        eventMap: new Map([
+          [root, { testMetaMap: new Map([[testKey, original]]) }],
+        ]),
+      });
+      writeFileSync(
+        path.join(root, patchPath),
+        stringify({
+          models: [
+            {
+              name: "orders",
+              columns: [
+                { name: "language", [key]: [{ accepted_values: config }] },
+              ],
+            },
+          ],
+        }),
+      );
+      await save(patchPath, {
+        columns: [{ name: "language" }],
+        updatedTests: [
+          {
+            ...original,
+            key: testKey,
+            test_metadata: {
+              ...original.test_metadata,
+              kwargs: { ...original.test_metadata.kwargs, values: ["F"] },
+            },
+          },
+        ],
+      });
+      const { models } = parse(
+        readFileSync(path.join(root, patchPath), "utf8"),
+      );
+      expect(project.parseUnlessWatcherReports).toHaveBeenCalledTimes(1);
+      expect(models[0].columns[0][key]).toEqual([
+        {
+          accepted_values: {
+            ...config,
+            arguments: { ...config.arguments, values: ["F"] },
+          },
+        },
+      ]);
+    },
+  );
+
   it("asks for no parse when the save fails", async () => {
     await save("missing-folder/schema.yml");
 
