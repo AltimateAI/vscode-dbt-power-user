@@ -255,6 +255,28 @@ export const isAcceptedValues = (
   );
 };
 
+// dbt's legacy generic-test builder extracts these properties from flat YAML
+// into the test node's configuration (or metadata), not the macro kwargs.
+const legacyTestConfigKeys = new Set([
+  "config",
+  "name",
+  "description",
+  "severity",
+  "tags",
+  "enabled",
+  "where",
+  "limit",
+  "warn_if",
+  "error_if",
+  "fail_calc",
+  "store_failures",
+  "store_failures_as",
+  "meta",
+  "database",
+  "schema",
+  "alias",
+]);
+
 export const getColumnTestConfigFromYml = (
   allTests: any[] | undefined,
   kwargs:
@@ -289,11 +311,14 @@ export const getColumnTestConfigFromYml = (
 
     // Multiple calls to the same generic test may have different arguments.
     const { model, column_name, ...rest } = kwargs;
-    return config.arguments
-      ? isDeepStrictEqual(args, rest)
-      : Object.entries(rest).every(([key, value]) =>
-          isDeepStrictEqual(args[key], value),
+    const testArgs = config.arguments
+      ? args
+      : Object.fromEntries(
+          Object.entries(args).filter(
+            ([key]) => key in rest || !legacyTestConfigKeys.has(key),
+          ),
         );
+    return isDeepStrictEqual(testArgs, rest);
   });
 
   const config = matchingTest?.[testName];

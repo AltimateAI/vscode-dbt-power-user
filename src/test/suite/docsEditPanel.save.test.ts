@@ -249,6 +249,49 @@ describe("the documentation editor's save", () => {
     },
   );
 
+  it.each([false, true])(
+    "retains a flat custom test with optional arguments omitted (reverse=%s)",
+    async (reverse) => {
+      const patchPath = "models/schema.yml";
+      // These flattened kwargs match dbt 1.9.11 manifest output.
+      const cases = [
+        {
+          arguments: { expression: "amount >= 0", condition: "current" },
+          configuration: { config: { severity: "warn" } },
+        },
+        {
+          arguments: { expression: "amount >= 0" },
+          configuration: { severity: "error", description: "All rows" },
+        },
+      ];
+      if (reverse) {
+        cases.reverse();
+      }
+      const definitions = cases.map(({ arguments: args, configuration }) => ({
+        optional_filter: { ...args, ...configuration },
+      }));
+      const metadata = cases.map(({ arguments: args }) => ({
+        test_metadata: {
+          name: "optional_filter",
+          namespace: null,
+          kwargs: { model: "{{ get_where_subquery(ref('orders')) }}", ...args },
+        },
+      }));
+      writeFileSync(
+        path.join(root, patchPath),
+        stringify({
+          models: [{ name: "orders", tests: definitions }],
+        }),
+      );
+      await save(patchPath, { updatedTests: metadata });
+      expect(project.parseUnlessWatcherReports).toHaveBeenCalledTimes(1);
+      const { models } = parse(
+        readFileSync(path.join(root, patchPath), "utf8"),
+      );
+      expect(models[0].tests).toEqual(definitions);
+    },
+  );
+
   it("does not rewrite new namespaced tests as built-ins", async () => {
     const patchPath = "models/schema.yml";
     writeFileSync(
