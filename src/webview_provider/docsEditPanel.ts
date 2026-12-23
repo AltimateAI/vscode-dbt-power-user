@@ -9,6 +9,7 @@ import {
 import { existsSync, readFileSync, writeFileSync } from "fs";
 import { inject } from "inversify";
 import { gte } from "semver";
+import { isDeepStrictEqual } from "util";
 import {
   CancellationToken,
   CancellationTokenSource,
@@ -321,6 +322,16 @@ export class DocsEditViewPanel implements WebviewViewProvider {
         }
         const { name, namespace, kwargs } = test.test_metadata;
         const fullName: string = namespace ? `${namespace}.${name}` : name;
+        const existingConfig = this.getTestConfigForSave(
+          test,
+          existingModel?.tests ?? existingModel?.data_tests,
+          project,
+          fullName,
+        );
+        if (existingConfig) {
+          return existingConfig;
+        }
+
         // Add extra config from external packages or test macros
         const testMetaKwargs = this.getTestMetadataKwArgs(kwargs, fullName);
         return testMetaKwargs || fullName;
@@ -344,6 +355,58 @@ export class DocsEditViewPanel implements WebviewViewProvider {
     }
 
     return { tests: filteredTests };
+  }
+
+  private getTestConfigForSave(
+    test: TestMetaData,
+    existingTests: any[] | undefined,
+    project: DBTProject | undefined,
+    testName: string,
+  ) {
+    if (!test.test_metadata) {
+      return;
+    }
+    const { name, namespace, kwargs } = test.test_metadata;
+    const builtIn =
+      isRelationship(kwargs, testName) || isAcceptedValues(kwargs, testName);
+
+    // The webview keeps the manifest key when editing a built-in test.
+    // Match its original arguments rather than borrowing a different test's config.
+    const key = (test as TestMetaData & { key?: string }).key;
+    const original =
+      builtIn && project && key
+        ? this.eventMap?.get(project.projectRoot.fsPath)?.testMetaMap.get(key)
+            ?.test_metadata
+        : undefined;
+    if (
+      original &&
+      original.name === name &&
+      original.namespace === namespace &&
+      !isDeepStrictEqual(original.kwargs, kwargs)
+    ) {
+      const config = getColumnTestConfigFromYml(
+        existingTests,
+        original.kwargs,
+        testName,
+      );
+      if (config) {
+        const args = isRelationship(kwargs, testName)
+          ? { field: kwargs.field, to: kwargs.to }
+          : isAcceptedValues(kwargs, testName)
+            ? { values: kwargs.values }
+            : {};
+        return {
+          [testName]: config.arguments
+            ? { ...config, arguments: { ...config.arguments, ...args } }
+            : { ...config, ...args },
+        };
+      }
+    }
+
+    const config = getColumnTestConfigFromYml(existingTests, kwargs, testName);
+    if (config) {
+      return builtIn ? { [testName]: config } : config;
+    }
   }
 
   private getTestMetadataKwArgs(
@@ -402,35 +465,24 @@ export class DocsEditViewPanel implements WebviewViewProvider {
       const { name, namespace, kwargs } = test.test_metadata;
       const testFullName: string = namespace ? `${namespace}.${name}` : name;
 
-      const columnTestConfigFromYml = getColumnTestConfigFromYml(
-        existingColumn?.tests,
-        kwargs,
+      const existingConfig = this.getTestConfigForSave(
+        test,
+        existingColumn?.tests ?? existingColumn?.data_tests,
+        project,
         testFullName,
       );
-      // If relationships test, set field and to
-      if (isRelationship(kwargs)) {
+      if (existingConfig) {
+        return existingConfig;
+      }
+
+      // New relationship and accepted_values tests still use the existing format.
+      if (isRelationship(kwargs, testFullName)) {
         const { to, field } = kwargs;
-        return {
-          relationships: {
-            ...columnTestConfigFromYml,
-            field,
-            to,
-          },
-        };
+        return { relationships: { field, to } };
       }
 
-      // set values if test is accepted_values
-      if (isAcceptedValues(kwargs)) {
-        return {
-          accepted_values: {
-            ...columnTestConfigFromYml,
-            values: kwargs.values,
-          },
-        };
-      }
-
-      if (columnTestConfigFromYml) {
-        return columnTestConfigFromYml;
+      if (isAcceptedValues(kwargs, testFullName)) {
+        return { accepted_values: { values: kwargs.values } };
       }
 
       // Add extra config from external packages or test macros
