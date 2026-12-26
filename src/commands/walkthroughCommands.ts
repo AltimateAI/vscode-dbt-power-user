@@ -462,7 +462,7 @@ export class WalkthroughCommands {
     const message = (error as Error).message ?? String(error);
     // PEP 668, on an interpreter the probe got no answer from. Offer a
     // virtual environment instead of a dead-end retry.
-    if (this.isExternallyManagedError(message)) {
+    if (isExternallyManagedError(message)) {
       await this.offerVenvInstall(
         pythonPath,
         installArgs,
@@ -478,14 +478,6 @@ export class WalkthroughCommands {
     if (answer === DbtInstallationPromptAnswer.INSTALL) {
       commands.executeCommand("dbtPowerUser.installDbt");
     }
-  }
-
-  private isExternallyManagedError(message: string): boolean {
-    return isExternallyManagedError(message);
-  }
-
-  private resolveVenvPython(venvDir: string): string {
-    return resolveVenvPython(venvDir);
   }
 
   private get pipRunner(): PipRunner {
@@ -542,7 +534,7 @@ export class WalkthroughCommands {
       return;
     }
     const venvDir = join(workspacePath, ".venv");
-    const venvPython = this.resolveVenvPython(venvDir);
+    const venvPython = resolveVenvPython(venvDir);
     const config = workspace.getConfiguration("dbt");
     const previousOverride = config.get<string>("dbtPythonPathOverride");
     let overrideUpdated = false;

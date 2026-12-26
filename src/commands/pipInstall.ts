@@ -23,22 +23,27 @@ export interface PipRunner {
 }
 
 /**
- * Run `python -m pip install ...` and treat the absence of a success marker
- * (with output on stderr) as a failure, mirroring pip's exit semantics.
+ * Run `python -m pip install ...`. A non-zero exit code is a failure, and so is
+ * output on stderr without a success marker.
  */
 export async function runPipInstall(
   runner: PipRunner,
   pythonPath: string,
   args: string[],
+  cwd = getFirstWorkspacePath(),
 ): Promise<void> {
-  const { stdout, stderr } = await runner.commandProcessExecutionFactory
-    .createCommandProcessExecution({
-      command: pythonPath,
-      args,
-      cwd: getFirstWorkspacePath(),
-      envVars: runner.pythonEnvironment.getEnvironmentVariables(),
-    })
-    .completeWithTerminalOutput();
+  const { stdout, stderr, exitCode } =
+    await runner.commandProcessExecutionFactory
+      .createCommandProcessExecution({
+        command: pythonPath,
+        args,
+        cwd,
+        envVars: runner.pythonEnvironment.getEnvironmentVariables(),
+      })
+      .completeWithTerminalOutput();
+  if (exitCode) {
+    throw new Error(stderr || stdout || `pip exited with code ${exitCode}`);
+  }
   if (
     !stdout.includes("Successfully installed") &&
     !stdout.includes("Requirement already satisfied") &&
@@ -52,13 +57,14 @@ export async function runPipInstall(
 export async function probePipInstallTarget(
   runner: PipRunner,
   pythonPath: string,
+  cwd = getFirstWorkspacePath(),
 ): Promise<PipInstallTarget> {
   try {
     const { stdout } = await runner.commandProcessExecutionFactory
       .createCommandProcessExecution({
         command: pythonPath,
         args: ["-c", PIP_PROBE],
-        cwd: getFirstWorkspacePath(),
+        cwd,
         envVars: runner.pythonEnvironment.getEnvironmentVariables(),
       })
       .complete();
@@ -77,13 +83,14 @@ export async function probePipInstallTarget(
 export async function addPip(
   runner: PipRunner,
   venvPython: string,
+  cwd = getFirstWorkspacePath(),
 ): Promise<void> {
   const { stdout, stderr, exitCode } =
     await runner.commandProcessExecutionFactory
       .createCommandProcessExecution({
         command: venvPython,
         args: ["-m", "ensurepip"],
-        cwd: getFirstWorkspacePath(),
+        cwd,
         envVars: runner.pythonEnvironment.getEnvironmentVariables(),
       })
       .completeWithTerminalOutput();
@@ -154,8 +161,9 @@ export async function ensureWorkspaceVenv(
     }
   }
   // A .venv that was there already may have no pip, as uv makes them.
-  if ((await probePipInstallTarget(runner, venvPython)) === "venvWithoutPip") {
-    await addPip(runner, venvPython);
+  const target = await probePipInstallTarget(runner, venvPython, workspacePath);
+  if (target === "venvWithoutPip") {
+    await addPip(runner, venvPython, workspacePath);
   }
   return venvPython;
 }

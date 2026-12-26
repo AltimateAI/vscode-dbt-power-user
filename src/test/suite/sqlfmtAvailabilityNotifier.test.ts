@@ -148,7 +148,7 @@ describe("SqlFmtAvailabilityNotifier", () => {
       langId === undefined
         ? undefined
         : ({
-            document: { languageId: langId },
+            document: { languageId: langId, uri: { fsPath: "/q.sql" } },
           } as unknown as vscode.TextEditor);
     await onDidChangeActiveTextEditorListener?.(editor);
   };
@@ -430,7 +430,11 @@ describe("SqlFmtAvailabilityNotifier", () => {
     let probes: Record<string, string>;
     let ran: string[];
     let update: jest.Mock<any>;
-    let pip: (args: string[]) => { stdout?: string; stderr?: string };
+    let pip: (args: string[]) => {
+      stdout?: string;
+      stderr?: string;
+      exitCode?: number;
+    };
 
     beforeEach(() => {
       workspaceDir = mkdtempSync(join(tmpdir(), "dbt-sqlfmt-"));
@@ -471,16 +475,90 @@ describe("SqlFmtAvailabilityNotifier", () => {
       workspace_.getConfiguration = originalGetConfiguration;
     });
 
-    // The install runs after the listener has returned.
     const install = async () => {
-      (window_ as any).activeTextEditor = {
-        document: { languageId: "sql" },
-      };
       construct();
-      for (let i = 0; i < 100; i++) {
-        await new Promise((resolve) => setImmediate(resolve));
-      }
+      await fireEditorChange("sql");
     };
+
+    it("uses the workspace folder of the file that triggered the prompt", async () => {
+      probes[SELECTED] = "pip-probe 0 1 1\n";
+      showErrorMessage.mockResolvedValue(CREATE);
+      const folder = { uri: { fsPath: workspaceDir } };
+      workspace_.workspaceFolders = [{ uri: { fsPath: "/other" } }, folder];
+      const originalGetWorkspaceFolder = workspace_.getWorkspaceFolder;
+      workspace_.getWorkspaceFolder = jest.fn(() => folder);
+      try {
+        await install();
+      } finally {
+        workspace_.getWorkspaceFolder = originalGetWorkspaceFolder;
+      }
+
+      expect(ran[0]).toBe(`selected: venv ${join(workspaceDir, ".venv")}`);
+      expect(workspace_.getConfiguration).toHaveBeenCalledWith(
+        "dbt",
+        folder.uri,
+      );
+      expect(update).toHaveBeenCalledWith(
+        "sqlFmtPath",
+        expect.stringContaining(workspaceDir),
+        vscode.ConfigurationTarget.WorkspaceFolder,
+      );
+      const cwds = createCommandProcessExecution.mock.calls
+        .map(([o]: any[]) => o)
+        .filter((o: any) => o.command === venvPython)
+        .map((o: any) => o.cwd);
+      expect(cwds).toEqual([workspaceDir, workspaceDir]);
+    });
+
+    it("treats a non-zero pip exit code as a failure even with no stderr", async () => {
+      probes[SELECTED] = "pip-probe 0 1 1\n";
+      showErrorMessage.mockResolvedValueOnce(CREATE);
+      pip = () => ({ exitCode: 1 });
+      await install();
+
+      expect(update).not.toHaveBeenCalled();
+      expect(showErrorMessage).toHaveBeenLastCalledWith(
+        expect.stringContaining("pip exited with code 1"),
+      );
+    });
+
+    it("says sqlfmt was installed when only saving dbt.sqlFmtPath fails", async () => {
+      probes[SELECTED] = "pip-probe 0 1 1\n";
+      showErrorMessage.mockResolvedValueOnce(CREATE);
+      update.mockRejectedValue(new Error("settings.json is read-only"));
+      await install();
+
+      expect(showErrorMessage).toHaveBeenLastCalledWith(
+        expect.stringMatching(
+          /sqlfmt was installed, but .*dbt\.sqlFmtPath.*read-only/,
+        ),
+      );
+      expect(sendTelemetryError).toHaveBeenCalledWith(
+        "installSqlFmtSettingError",
+        expect.any(Error),
+        expect.any(Object),
+      );
+      expect(sendTelemetryError).not.toHaveBeenCalledWith(
+        "installSqlFmtVenvError",
+        expect.anything(),
+        expect.anything(),
+      );
+    });
+
+    it("recognises PEP 668 in a failure that is not an Error", async () => {
+      completeWithTerminalOutput.mockResolvedValue({});
+      pip = () => {
+        // eslint-disable-next-line no-throw-literal
+        throw "error: externally-managed-environment";
+      };
+      await install();
+
+      expect(showErrorMessage).toHaveBeenCalledWith(
+        expect.stringContaining("externally managed"),
+        CREATE,
+        "Install anyway",
+      );
+    });
 
     it("adds pip to a virtual environment made without it, as uv does", async () => {
       probes[SELECTED] = "pip-probe 1 0 0\n";
@@ -516,6 +594,7 @@ describe("SqlFmtAvailabilityNotifier", () => {
           dirname(venvPython),
           process.platform === "win32" ? "sqlfmt.exe" : "sqlfmt",
         ),
+        vscode.ConfigurationTarget.WorkspaceFolder,
       );
       expect(invalidateSqlFmtPathCache).toHaveBeenCalledTimes(1);
     });

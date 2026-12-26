@@ -2,9 +2,11 @@ import { CommandProcessExecutionFactory } from "@altimateai/dbt-integration";
 import { inject } from "inversify";
 import { dirname, join } from "path";
 import {
+  ConfigurationTarget,
   Disposable,
   ProgressLocation,
   TextEditor,
+  Uri,
   window,
   workspace,
 } from "vscode";
@@ -20,6 +22,9 @@ import { DBTProjectContainer } from "../dbt_client/dbtProjectContainer";
 import { PythonEnvironment } from "../dbt_client/pythonEnvironment";
 import { TelemetryService } from "../telemetry";
 import { DbtDocumentFormattingEditProvider } from "./dbtDocumentFormattingEditProvider";
+
+const toError = (err: unknown): Error =>
+  err instanceof Error ? err : new Error(String(err));
 
 // Surfaces a one-time "install sqlfmt" prompt when the user first looks at a
 // `sql` or `jinja-sql` file in a dbt project workspace and sqlfmt isn't
@@ -120,17 +125,17 @@ export class SqlFmtAvailabilityNotifier implements Disposable {
       return;
     }
 
-    await this.showInstallPrompt();
+    await this.showInstallPrompt(editor.document.uri);
   }
 
-  private async showInstallPrompt(): Promise<void> {
+  private async showInstallPrompt(resource: Uri): Promise<void> {
     const choice = await window.showInformationMessage(
       "Install sqlfmt to enable dbt model formatting (Format Document on .sql files).",
       SqlFmtAvailabilityNotifier.INSTALL,
       SqlFmtAvailabilityNotifier.DONT_ASK_AGAIN,
     );
     if (choice === SqlFmtAvailabilityNotifier.INSTALL) {
-      await this.installSqlFmt();
+      await this.installSqlFmt(resource);
     } else if (choice === SqlFmtAvailabilityNotifier.DONT_ASK_AGAIN) {
       this.dbtProjectContainer.setToGlobalState(
         SqlFmtAvailabilityNotifier.DISMISSED_KEY,
@@ -147,7 +152,7 @@ export class SqlFmtAvailabilityNotifier implements Disposable {
   // interpreter (uv makes virtual environments without pip, PEP 668 ones
   // refuse), progress notification, bare-verb success telemetry, `*Error`
   // failure telemetry, error toast on failure.
-  private async installSqlFmt(): Promise<void> {
+  private async installSqlFmt(resource: Uri): Promise<void> {
     // No interpreter to run pip with: dbt Fusion without the Python extension,
     // or no interpreter selected. Spawning "" fails with a Node argument error.
     const pythonPath = this.pythonEnvironment.pythonPath;
@@ -171,7 +176,12 @@ export class SqlFmtAvailabilityNotifier implements Disposable {
     };
     this.telemetry.sendTelemetryEvent("installSqlFmt", telemetryProps);
     if (installTarget === "externallyManaged" || installTarget === "noPip") {
-      await this.offerVenvInstall(pythonPath, installTarget, telemetryProps);
+      await this.offerVenvInstall(
+        resource,
+        pythonPath,
+        installTarget,
+        telemetryProps,
+      );
       return;
     }
     const error = await this.tryInstall(
@@ -190,6 +200,7 @@ export class SqlFmtAvailabilityNotifier implements Disposable {
     // PEP 668, on an interpreter the probe got no answer from.
     if (isExternallyManagedError(error.message)) {
       await this.offerVenvInstall(
+        resource,
         pythonPath,
         "externallyManaged",
         telemetryProps,
@@ -233,7 +244,7 @@ export class SqlFmtAvailabilityNotifier implements Disposable {
           await install();
           this.formattingProvider.invalidateSqlFmtPathCache();
         } catch (err) {
-          error = err as Error;
+          error = toError(err);
           this.telemetry.sendTelemetryError(errorEvent, err, telemetryProps);
         }
       },
@@ -245,6 +256,7 @@ export class SqlFmtAvailabilityNotifier implements Disposable {
   // become the interpreter, which has to stay the one that runs dbt: only
   // `dbt.sqlFmtPath` is pointed at the sqlfmt inside it.
   private async offerVenvInstall(
+    resource: Uri,
     pythonPath: string,
     reason: "externallyManaged" | "noPip",
     telemetryProps: Record<string, string>,
@@ -260,7 +272,7 @@ export class SqlFmtAvailabilityNotifier implements Disposable {
       ...(reason === "noPip" ? [] : [SqlFmtAvailabilityNotifier.FORCE]),
     );
     if (answer === SqlFmtAvailabilityNotifier.CREATE_VENV) {
-      await this.installIntoVenv(pythonPath, telemetryProps);
+      await this.installIntoVenv(resource, pythonPath, telemetryProps);
     } else if (answer === SqlFmtAvailabilityNotifier.FORCE) {
       const error = await this.tryInstall(
         "installSqlFmtBreakSystemPackagesError",
@@ -274,17 +286,21 @@ export class SqlFmtAvailabilityNotifier implements Disposable {
   }
 
   private async installIntoVenv(
+    resource: Uri,
     pythonPath: string,
     telemetryProps: Record<string, string>,
   ): Promise<void> {
-    const workspacePath = workspace.workspaceFolders?.[0]?.uri.fsPath;
-    if (!workspacePath) {
+    const folder =
+      workspace.getWorkspaceFolder(resource) ?? workspace.workspaceFolders?.[0];
+    if (!folder) {
       window.showErrorMessage(
         "Cannot create a virtual environment: no workspace folder is open. " +
           this.manualInstallHint(),
       );
       return;
     }
+    const workspacePath = folder.uri.fsPath;
+    let sqlFmtPath = "";
     const error = await this.tryInstall(
       "installSqlFmtVenvError",
       telemetryProps,
@@ -294,20 +310,35 @@ export class SqlFmtAvailabilityNotifier implements Disposable {
           pythonPath,
           workspacePath,
         );
-        await this.pipInstall(venvPython);
-        await workspace
-          .getConfiguration("dbt")
-          .update(
-            "sqlFmtPath",
-            join(
-              dirname(venvPython),
-              process.platform === "win32" ? "sqlfmt.exe" : "sqlfmt",
-            ),
-          );
+        await runPipInstall(
+          this.pipRunner,
+          venvPython,
+          ["-m", "pip", "install", SqlFmtAvailabilityNotifier.PACKAGE],
+          workspacePath,
+        );
+        sqlFmtPath = join(
+          dirname(venvPython),
+          process.platform === "win32" ? "sqlfmt.exe" : "sqlfmt",
+        );
       },
     );
     if (error) {
       this.showInstallError(error);
+      return;
+    }
+    try {
+      await workspace
+        .getConfiguration("dbt", folder.uri)
+        .update("sqlFmtPath", sqlFmtPath, ConfigurationTarget.WorkspaceFolder);
+    } catch (err) {
+      this.telemetry.sendTelemetryError(
+        "installSqlFmtSettingError",
+        err,
+        telemetryProps,
+      );
+      window.showErrorMessage(
+        `sqlfmt was installed, but the dbt.sqlFmtPath setting could not be saved: ${toError(err).message}\nSet it to ${sqlFmtPath} yourself.`,
+      );
     }
   }
 
