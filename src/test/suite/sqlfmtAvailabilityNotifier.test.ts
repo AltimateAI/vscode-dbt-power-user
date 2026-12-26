@@ -7,6 +7,9 @@ import {
   it,
   jest,
 } from "@jest/globals";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
+import { dirname, join } from "path";
 import * as vscode from "vscode";
 import { DBTProjectContainer } from "../../dbt_client/dbtProjectContainer";
 import { PythonEnvironment } from "../../dbt_client/pythonEnvironment";
@@ -37,6 +40,8 @@ describe("SqlFmtAvailabilityNotifier", () => {
   let sendTelemetryError: jest.Mock<any>;
   let createCommandProcessExecution: jest.Mock<any>;
   let completeWithTerminalOutput: jest.Mock<any>;
+  // What the pip probe prints.
+  let probe: string;
   let onDidChangeActiveTextEditorListener:
     | ((editor: vscode.TextEditor | undefined) => unknown)
     | undefined;
@@ -62,8 +67,10 @@ describe("SqlFmtAvailabilityNotifier", () => {
       stdout: "Successfully installed shandy-sqlfmt-0.21.0",
       stderr: "",
     });
+    probe = "pip-probe 1 1 0\n";
     createCommandProcessExecution = jest.fn();
     createCommandProcessExecution.mockReturnValue({
+      complete: jest.fn(async () => ({ stdout: probe, stderr: "" })),
       completeWithTerminalOutput,
     });
     // withProgress just invokes the task and returns its result, matching the
@@ -141,7 +148,7 @@ describe("SqlFmtAvailabilityNotifier", () => {
       langId === undefined
         ? undefined
         : ({
-            document: { languageId: langId },
+            document: { languageId: langId, uri: { fsPath: "/q.sql" } },
           } as unknown as vscode.TextEditor);
     await onDidChangeActiveTextEditorListener?.(editor);
   };
@@ -256,8 +263,9 @@ describe("SqlFmtAvailabilityNotifier", () => {
         cancellable: false,
       });
 
-      expect(createCommandProcessExecution).toHaveBeenCalledTimes(1);
-      const spawnArgs = createCommandProcessExecution.mock.calls[0][0] as {
+      // The pip probe, then pip itself.
+      expect(createCommandProcessExecution).toHaveBeenCalledTimes(2);
+      const spawnArgs = createCommandProcessExecution.mock.calls[1][0] as {
         command: string;
         args: string[];
       };
@@ -284,6 +292,7 @@ describe("SqlFmtAvailabilityNotifier", () => {
         platform: process.platform,
         pythonPath: "/usr/bin/python3",
         pythonVersion: "3.11.4",
+        installTarget: "ready",
       });
     });
 
@@ -407,6 +416,247 @@ describe("SqlFmtAvailabilityNotifier", () => {
         "python.setInterpreter",
       );
       expect(sendTelemetryError).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("interpreters pip can't simply install into", () => {
+    const CREATE = "Create virtual environment";
+    const SELECTED = "/usr/bin/python3";
+    const window_ = vscode.window as unknown as Record<string, any>;
+    const workspace_ = vscode.workspace as unknown as Record<string, any>;
+    const originalGetConfiguration = workspace_.getConfiguration;
+    let workspaceDir: string;
+    let venvPython: string;
+    let probes: Record<string, string>;
+    let ran: string[];
+    let update: jest.Mock<any>;
+    let pip: (args: string[]) => {
+      stdout?: string;
+      stderr?: string;
+      exitCode?: number;
+    };
+
+    beforeEach(() => {
+      workspaceDir = mkdtempSync(join(tmpdir(), "dbt-sqlfmt-"));
+      venvPython =
+        process.platform === "win32"
+          ? join(workspaceDir, ".venv", "Scripts", "python.exe")
+          : join(workspaceDir, ".venv", "bin", "python");
+      probes = {};
+      ran = [];
+      pip = () => ({ stdout: "Successfully installed shandy-sqlfmt" });
+      createCommandProcessExecution.mockImplementation((options: any) => {
+        const { command, args } = options;
+        const run = async () => {
+          if (args[0] === "-c") {
+            return { stdout: probes[command] ?? "", stderr: "", exitCode: 0 };
+          }
+          const who = command === SELECTED ? "selected" : ".venv";
+          ran.push(`${who}: ${args.slice(1).join(" ")}`);
+          if (args[1] === "venv") {
+            mkdirSync(dirname(venvPython), { recursive: true });
+            writeFileSync(venvPython, "");
+            probes[venvPython] = "pip-probe 1 1 0\n";
+          }
+          const output = args[1] === "pip" ? pip(args) : {};
+          return { stdout: "", stderr: "", exitCode: 0, ...output };
+        };
+        return { complete: run, completeWithTerminalOutput: run };
+      });
+      update = jest.fn(async () => undefined);
+      workspace_.getConfiguration = jest.fn(() => ({ update }));
+      workspace_.workspaceFolders = [{ uri: { fsPath: workspaceDir } }];
+      resolveSqlFmtPath.mockResolvedValue(undefined);
+      showInformationMessage.mockResolvedValue("Install sqlfmt");
+    });
+
+    afterEach(() => {
+      rmSync(workspaceDir, { recursive: true, force: true });
+      workspace_.getConfiguration = originalGetConfiguration;
+    });
+
+    const install = async () => {
+      construct();
+      await fireEditorChange("sql");
+    };
+
+    it("uses the workspace folder of the file that triggered the prompt", async () => {
+      probes[SELECTED] = "pip-probe 0 1 1\n";
+      showErrorMessage.mockResolvedValue(CREATE);
+      const folder = { uri: { fsPath: workspaceDir } };
+      workspace_.workspaceFolders = [{ uri: { fsPath: "/other" } }, folder];
+      const originalGetWorkspaceFolder = workspace_.getWorkspaceFolder;
+      workspace_.getWorkspaceFolder = jest.fn(() => folder);
+      try {
+        await install();
+      } finally {
+        workspace_.getWorkspaceFolder = originalGetWorkspaceFolder;
+      }
+
+      expect(ran[0]).toBe(`selected: venv ${join(workspaceDir, ".venv")}`);
+      expect(workspace_.getConfiguration).toHaveBeenCalledWith(
+        "dbt",
+        folder.uri,
+      );
+      expect(update).toHaveBeenCalledWith(
+        "sqlFmtPath",
+        expect.stringContaining(workspaceDir),
+        vscode.ConfigurationTarget.WorkspaceFolder,
+      );
+      const cwds = createCommandProcessExecution.mock.calls
+        .map(([o]: any[]) => o)
+        .filter((o: any) => o.command === venvPython)
+        .map((o: any) => o.cwd);
+      expect(cwds).toEqual([workspaceDir, workspaceDir]);
+    });
+
+    it("treats a non-zero pip exit code as a failure even with no stderr", async () => {
+      probes[SELECTED] = "pip-probe 0 1 1\n";
+      showErrorMessage.mockResolvedValueOnce(CREATE);
+      pip = () => ({ exitCode: 1 });
+      await install();
+
+      expect(update).not.toHaveBeenCalled();
+      expect(showErrorMessage).toHaveBeenLastCalledWith(
+        expect.stringContaining("pip exited with code 1"),
+      );
+    });
+
+    it("says sqlfmt was installed when only saving dbt.sqlFmtPath fails", async () => {
+      probes[SELECTED] = "pip-probe 0 1 1\n";
+      showErrorMessage.mockResolvedValueOnce(CREATE);
+      update.mockRejectedValue(new Error("settings.json is read-only"));
+      await install();
+
+      expect(showErrorMessage).toHaveBeenLastCalledWith(
+        expect.stringMatching(
+          /sqlfmt was installed, but .*dbt\.sqlFmtPath.*read-only/,
+        ),
+      );
+      expect(sendTelemetryError).toHaveBeenCalledWith(
+        "installSqlFmtSettingError",
+        expect.any(Error),
+        expect.any(Object),
+      );
+      expect(sendTelemetryError).not.toHaveBeenCalledWith(
+        "installSqlFmtVenvError",
+        expect.anything(),
+        expect.anything(),
+      );
+    });
+
+    it("recognises PEP 668 in a failure that is not an Error", async () => {
+      completeWithTerminalOutput.mockResolvedValue({});
+      pip = () => {
+        // eslint-disable-next-line no-throw-literal
+        throw "error: externally-managed-environment";
+      };
+      await install();
+
+      expect(showErrorMessage).toHaveBeenCalledWith(
+        expect.stringContaining("externally managed"),
+        CREATE,
+        "Install anyway",
+      );
+    });
+
+    it("adds pip to a virtual environment made without it, as uv does", async () => {
+      probes[SELECTED] = "pip-probe 1 0 0\n";
+      await install();
+
+      expect(ran).toEqual([
+        "selected: ensurepip",
+        "selected: pip install shandy-sqlfmt[jinjafmt]",
+      ]);
+      expect(showErrorMessage).not.toHaveBeenCalled();
+      expect(invalidateSqlFmtPathCache).toHaveBeenCalledTimes(1);
+    });
+
+    it("offers a virtual environment on an externally managed Python, and points dbt.sqlFmtPath at it", async () => {
+      probes[SELECTED] = "pip-probe 0 1 1\n";
+      showErrorMessage.mockResolvedValue(CREATE);
+      await install();
+
+      expect(showErrorMessage).toHaveBeenCalledTimes(1);
+      expect(showErrorMessage).toHaveBeenCalledWith(
+        expect.stringContaining('uv tool install "shandy-sqlfmt[jinjafmt]"'),
+        CREATE,
+        "Install anyway",
+      );
+      expect(ran).toEqual([
+        `selected: venv ${join(workspaceDir, ".venv")}`,
+        ".venv: pip install shandy-sqlfmt[jinjafmt]",
+      ]);
+      expect(update).toHaveBeenCalledTimes(1);
+      expect(update).toHaveBeenCalledWith(
+        "sqlFmtPath",
+        join(
+          dirname(venvPython),
+          process.platform === "win32" ? "sqlfmt.exe" : "sqlfmt",
+        ),
+        vscode.ConfigurationTarget.WorkspaceFolder,
+      );
+      expect(invalidateSqlFmtPathCache).toHaveBeenCalledTimes(1);
+    });
+
+    it("adds pip to a .venv that is already there without it", async () => {
+      probes[SELECTED] = "pip-probe 0 1 1\n";
+      mkdirSync(dirname(venvPython), { recursive: true });
+      writeFileSync(venvPython, "");
+      probes[venvPython] = "pip-probe 1 0 0\n";
+      showErrorMessage.mockResolvedValue(CREATE);
+      await install();
+
+      expect(ran).toEqual([
+        ".venv: ensurepip",
+        ".venv: pip install shandy-sqlfmt[jinjafmt]",
+      ]);
+    });
+
+    it("installs anyway with --break-system-packages when asked to", async () => {
+      probes[SELECTED] = "pip-probe 0 1 1\n";
+      showErrorMessage.mockResolvedValue("Install anyway");
+      await install();
+
+      expect(ran).toEqual([
+        "selected: pip install shandy-sqlfmt[jinjafmt] --break-system-packages",
+      ]);
+      expect(update).not.toHaveBeenCalled();
+    });
+
+    it("offers only the virtual environment when there is no pip and no venv", async () => {
+      probes[SELECTED] = "pip-probe 0 0 0\n";
+      await install();
+
+      expect(ran).toEqual([]);
+      expect(showErrorMessage).toHaveBeenCalledWith(
+        expect.stringContaining("it has no pip"),
+        CREATE,
+      );
+    });
+
+    it("offers the virtual environment when pip itself reports PEP 668", async () => {
+      pip = () => ({ stderr: "error: externally-managed-environment" });
+      await install();
+
+      expect(showErrorMessage).toHaveBeenCalledWith(
+        expect.stringContaining("it is externally managed (PEP 668)"),
+        CREATE,
+        "Install anyway",
+      );
+    });
+
+    it("says how to install by hand when the install fails", async () => {
+      probes[SELECTED] = "pip-probe 1 1 0\n";
+      pip = () => ({ stderr: "ERROR: No matching distribution found" });
+      await install();
+
+      expect(showErrorMessage).toHaveBeenCalledWith(
+        expect.stringMatching(
+          /No matching distribution found\n.*uv tool install/,
+        ),
+      );
+      expect(invalidateSqlFmtPathCache).not.toHaveBeenCalled();
     });
   });
 
