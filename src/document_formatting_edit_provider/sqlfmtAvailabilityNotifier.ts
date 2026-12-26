@@ -1,10 +1,24 @@
 import { CommandProcessExecutionFactory } from "@altimateai/dbt-integration";
 import { inject } from "inversify";
-import { Disposable, ProgressLocation, TextEditor, window } from "vscode";
+import { dirname, join } from "path";
+import {
+  Disposable,
+  ProgressLocation,
+  TextEditor,
+  window,
+  workspace,
+} from "vscode";
+import {
+  addPip,
+  ensureWorkspaceVenv,
+  isExternallyManagedError,
+  PipRunner,
+  probePipInstallTarget,
+  runPipInstall,
+} from "../commands/pipInstall";
 import { DBTProjectContainer } from "../dbt_client/dbtProjectContainer";
 import { PythonEnvironment } from "../dbt_client/pythonEnvironment";
 import { TelemetryService } from "../telemetry";
-import { getFirstWorkspacePath } from "../utils";
 import { DbtDocumentFormattingEditProvider } from "./dbtDocumentFormattingEditProvider";
 
 // Surfaces a one-time "install sqlfmt" prompt when the user first looks at a
@@ -21,7 +35,10 @@ export class SqlFmtAvailabilityNotifier implements Disposable {
   // their machine, not just this folder).
   private static readonly DISMISSED_KEY = "dbt.sqlfmt.notification.dismissed";
 
+  private static readonly PACKAGE = "shandy-sqlfmt[jinjafmt]";
   private static readonly INSTALL = "Install sqlfmt";
+  private static readonly CREATE_VENV = "Create virtual environment";
+  private static readonly FORCE = "Install anyway";
   private static readonly DONT_ASK_AGAIN = "Don't ask again";
 
   private notifiedThisSession = false;
@@ -125,15 +142,16 @@ export class SqlFmtAvailabilityNotifier implements Disposable {
   }
 
   // Installs `shandy-sqlfmt[jinjafmt]` into the workspace python environment
-  // and invalidates the format provider's cached path. Mirrors the convention
-  // used by `installDbtCore` / `installDbtCloud` / `installDbtFusion` in
-  // `walkthroughCommands.ts`: progress notification, command process
-  // execution via factory, bare-verb success telemetry, `*Error` failure
-  // telemetry, error toast on failure.
+  // and invalidates the format provider's cached path. Mirrors `installDbtCore`
+  // in `walkthroughCommands.ts`: check first whether pip can install into the
+  // interpreter (uv makes virtual environments without pip, PEP 668 ones
+  // refuse), progress notification, bare-verb success telemetry, `*Error`
+  // failure telemetry, error toast on failure.
   private async installSqlFmt(): Promise<void> {
     // No interpreter to run pip with: dbt Fusion without the Python extension,
     // or no interpreter selected. Spawning "" fails with a Node argument error.
-    if (!this.pythonEnvironment.pythonPath) {
+    const pythonPath = this.pythonEnvironment.pythonPath;
+    if (!pythonPath) {
       await this.pythonEnvironment.promptForInterpreter(
         this.pythonEnvironment.pythonExtensionAvailable
           ? "Installing sqlfmt needs a Python interpreter, and none is selected. Select one to install sqlfmt into it."
@@ -141,13 +159,69 @@ export class SqlFmtAvailabilityNotifier implements Disposable {
       );
       return;
     }
+    const installTarget = await probePipInstallTarget(
+      this.pipRunner,
+      pythonPath,
+    );
     const telemetryProps = {
       platform: process.platform,
-      pythonPath: this.pythonEnvironment.pythonPath ?? "unknown",
+      pythonPath,
       pythonVersion: this.pythonEnvironment.pythonVersion ?? "unknown",
+      installTarget,
     };
     this.telemetry.sendTelemetryEvent("installSqlFmt", telemetryProps);
-    let error: unknown = undefined;
+    if (installTarget === "externallyManaged" || installTarget === "noPip") {
+      await this.offerVenvInstall(pythonPath, installTarget, telemetryProps);
+      return;
+    }
+    const error = await this.tryInstall(
+      "installSqlFmtError",
+      telemetryProps,
+      async () => {
+        if (installTarget === "venvWithoutPip") {
+          await addPip(this.pipRunner, pythonPath);
+        }
+        await this.pipInstall(pythonPath);
+      },
+    );
+    if (!error) {
+      return;
+    }
+    // PEP 668, on an interpreter the probe got no answer from.
+    if (isExternallyManagedError(error.message)) {
+      await this.offerVenvInstall(
+        pythonPath,
+        "externallyManaged",
+        telemetryProps,
+      );
+      return;
+    }
+    this.showInstallError(error);
+  }
+
+  private get pipRunner(): PipRunner {
+    return {
+      commandProcessExecutionFactory: this.commandProcessExecutionFactory,
+      pythonEnvironment: this.pythonEnvironment,
+    };
+  }
+
+  private pipInstall(pythonPath: string, ...flags: string[]): Promise<void> {
+    return runPipInstall(this.pipRunner, pythonPath, [
+      "-m",
+      "pip",
+      "install",
+      SqlFmtAvailabilityNotifier.PACKAGE,
+      ...flags,
+    ]);
+  }
+
+  private async tryInstall(
+    errorEvent: string,
+    telemetryProps: Record<string, string>,
+    install: () => Promise<void>,
+  ): Promise<Error | undefined> {
+    let error: Error | undefined;
     await window.withProgress(
       {
         title: "Installing sqlfmt...",
@@ -156,36 +230,94 @@ export class SqlFmtAvailabilityNotifier implements Disposable {
       },
       async () => {
         try {
-          const { stdout, stderr } = await this.commandProcessExecutionFactory
-            .createCommandProcessExecution({
-              command: this.pythonEnvironment.pythonPath,
-              args: ["-m", "pip", "install", "shandy-sqlfmt[jinjafmt]"],
-              cwd: getFirstWorkspacePath(),
-              envVars: this.pythonEnvironment.getEnvironmentVariables(),
-            })
-            .completeWithTerminalOutput();
-          if (
-            !stdout.includes("Successfully installed") &&
-            !stdout.includes("Requirement already satisfied") &&
-            stderr
-          ) {
-            throw new Error(stderr);
-          }
+          await install();
           this.formattingProvider.invalidateSqlFmtPathCache();
         } catch (err) {
-          error = err;
-          this.telemetry.sendTelemetryError(
-            "installSqlFmtError",
-            err,
-            telemetryProps,
-          );
+          error = err as Error;
+          this.telemetry.sendTelemetryError(errorEvent, err, telemetryProps);
         }
       },
     );
-    if (error) {
-      window.showErrorMessage(
-        "Could not install sqlfmt: " + (error as Error).message,
+    return error;
+  }
+
+  // For an interpreter pip can't install into. The virtual environment does not
+  // become the interpreter, which has to stay the one that runs dbt: only
+  // `dbt.sqlFmtPath` is pointed at the sqlfmt inside it.
+  private async offerVenvInstall(
+    pythonPath: string,
+    reason: "externallyManaged" | "noPip",
+    telemetryProps: Record<string, string>,
+  ): Promise<void> {
+    const answer = await window.showErrorMessage(
+      `sqlfmt can't be installed into the selected Python interpreter (${pythonPath}): ` +
+        (reason === "noPip"
+          ? "it has no pip. "
+          : "it is externally managed (PEP 668). ") +
+        "Install it into a virtual environment in this workspace instead? " +
+        this.manualInstallHint(),
+      SqlFmtAvailabilityNotifier.CREATE_VENV,
+      ...(reason === "noPip" ? [] : [SqlFmtAvailabilityNotifier.FORCE]),
+    );
+    if (answer === SqlFmtAvailabilityNotifier.CREATE_VENV) {
+      await this.installIntoVenv(pythonPath, telemetryProps);
+    } else if (answer === SqlFmtAvailabilityNotifier.FORCE) {
+      const error = await this.tryInstall(
+        "installSqlFmtBreakSystemPackagesError",
+        telemetryProps,
+        () => this.pipInstall(pythonPath, "--break-system-packages"),
       );
+      if (error) {
+        this.showInstallError(error);
+      }
     }
+  }
+
+  private async installIntoVenv(
+    pythonPath: string,
+    telemetryProps: Record<string, string>,
+  ): Promise<void> {
+    const workspacePath = workspace.workspaceFolders?.[0]?.uri.fsPath;
+    if (!workspacePath) {
+      window.showErrorMessage(
+        "Cannot create a virtual environment: no workspace folder is open. " +
+          this.manualInstallHint(),
+      );
+      return;
+    }
+    const error = await this.tryInstall(
+      "installSqlFmtVenvError",
+      telemetryProps,
+      async () => {
+        const venvPython = await ensureWorkspaceVenv(
+          this.pipRunner,
+          pythonPath,
+          workspacePath,
+        );
+        await this.pipInstall(venvPython);
+        await workspace
+          .getConfiguration("dbt")
+          .update(
+            "sqlFmtPath",
+            join(
+              dirname(venvPython),
+              process.platform === "win32" ? "sqlfmt.exe" : "sqlfmt",
+            ),
+          );
+      },
+    );
+    if (error) {
+      this.showInstallError(error);
+    }
+  }
+
+  private manualInstallHint(): string {
+    return `To install it yourself, run: uv tool install "${SqlFmtAvailabilityNotifier.PACKAGE}" (or pipx install "${SqlFmtAvailabilityNotifier.PACKAGE}").`;
+  }
+
+  private showInstallError(error: Error): void {
+    window.showErrorMessage(
+      `Could not install sqlfmt: ${error.message}\n${this.manualInstallHint()}`,
+    );
   }
 }

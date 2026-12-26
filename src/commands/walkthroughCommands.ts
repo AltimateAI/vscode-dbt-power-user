@@ -2,7 +2,6 @@ import {
   CommandProcessExecutionFactory,
   DBTTerminal,
 } from "@altimateai/dbt-integration";
-import { existsSync, rmSync } from "fs";
 import { inject } from "inversify";
 import { join } from "path";
 import { gte } from "semver";
@@ -24,10 +23,14 @@ import { TelemetryService } from "../telemetry";
 import { getFirstWorkspacePath } from "../utils";
 import { dbtCoreVersionsFor } from "./dbtCoreVersions";
 import {
-  PIP_PROBE,
-  PipInstallTarget,
-  pipInstallTarget,
-} from "./pipInstallTarget";
+  addPip,
+  ensureWorkspaceVenv,
+  isExternallyManagedError,
+  PipRunner,
+  probePipInstallTarget,
+  resolveVenvPython,
+  runPipInstall,
+} from "./pipInstall";
 
 enum PromptAnswer {
   YES = "Yes",
@@ -388,7 +391,10 @@ export class WalkthroughCommands {
     const packageName = this.mapToAdapterPackage(adapter.label);
     const platform = process.platform;
     const pythonPath = this.pythonEnvironment.pythonPath;
-    const installTarget = await this.probePipInstallTarget(pythonPath);
+    const installTarget = await probePipInstallTarget(
+      this.pipRunner,
+      pythonPath,
+    );
     const telemetryProps = {
       adapter: adapter.label,
       packageName,
@@ -435,9 +441,9 @@ export class WalkthroughCommands {
       async () => {
         try {
           if (installTarget === "venvWithoutPip") {
-            await this.addPip(pythonPath);
+            await addPip(this.pipRunner, pythonPath);
           }
-          await this.runPipInstall(pythonPath, installArgs);
+          await runPipInstall(this.pipRunner, pythonPath, installArgs);
           await this.dbtProjectContainer.detectDBT();
           this.dbtProjectContainer.initialize("dbtInstall");
         } catch (err) {
@@ -474,86 +480,20 @@ export class WalkthroughCommands {
     }
   }
 
-  /**
-   * Run `python -m pip install ...` and treat the absence of a success marker
-   * (with output on stderr) as a failure, mirroring pip's exit semantics.
-   */
-  private async runPipInstall(
-    pythonPath: string,
-    args: string[],
-  ): Promise<void> {
-    const { stdout, stderr } = await this.commandProcessExecutionFactory
-      .createCommandProcessExecution({
-        command: pythonPath,
-        args,
-        cwd: getFirstWorkspacePath(),
-        envVars: this.pythonEnvironment.getEnvironmentVariables(),
-      })
-      .completeWithTerminalOutput();
-    if (
-      !stdout.includes("Successfully installed") &&
-      !stdout.includes("Requirement already satisfied") &&
-      stderr
-    ) {
-      throw new Error(stderr);
-    }
-  }
-
-  /** Never throws: an interpreter that can't be asked is left to pip. */
-  private async probePipInstallTarget(
-    pythonPath: string,
-  ): Promise<PipInstallTarget> {
-    try {
-      const { stdout } = await this.commandProcessExecutionFactory
-        .createCommandProcessExecution({
-          command: pythonPath,
-          args: ["-c", PIP_PROBE],
-          cwd: getFirstWorkspacePath(),
-          envVars: this.pythonEnvironment.getEnvironmentVariables(),
-        })
-        .complete();
-      return pipInstallTarget(stdout);
-    } catch (err) {
-      this.dbtTerminal.debug(
-        "walkthroughCommands:probePipInstallTarget",
-        "Could not check whether pip can install into the interpreter",
-        err,
-      );
-      return "unknown";
-    }
-  }
-
-  /** Adds pip to a virtual environment that was made without it. */
-  private async addPip(venvPython: string): Promise<void> {
-    const { stdout, stderr, exitCode } =
-      await this.commandProcessExecutionFactory
-        .createCommandProcessExecution({
-          command: venvPython,
-          args: ["-m", "ensurepip"],
-          cwd: getFirstWorkspacePath(),
-          envVars: this.pythonEnvironment.getEnvironmentVariables(),
-        })
-        .completeWithTerminalOutput();
-    if (exitCode) {
-      throw new Error(
-        `The virtual environment has no pip, and it could not be added: ${stderr || stdout}`,
-      );
-    }
-  }
-
-  /**
-   * Whether a pip failure is PEP 668 "externally-managed-environment" — the
-   * interpreter's stdlib carries an EXTERNALLY-MANAGED marker (Homebrew, Debian,
-   * Ubuntu) and pip refuses to install into it globally.
-   */
   private isExternallyManagedError(message: string): boolean {
-    return /externally[-\s]managed/i.test(message);
+    return isExternallyManagedError(message);
   }
 
   private resolveVenvPython(venvDir: string): string {
-    return process.platform === "win32"
-      ? join(venvDir, "Scripts", "python.exe")
-      : join(venvDir, "bin", "python");
+    return resolveVenvPython(venvDir);
+  }
+
+  private get pipRunner(): PipRunner {
+    return {
+      commandProcessExecutionFactory: this.commandProcessExecutionFactory,
+      pythonEnvironment: this.pythonEnvironment,
+      dbtTerminal: this.dbtTerminal,
+    };
   }
 
   /**
@@ -616,46 +556,8 @@ export class WalkthroughCommands {
       },
       async () => {
         try {
-          if (!existsSync(venvPython)) {
-            const venvDirExisted = existsSync(venvDir);
-            const { stdout, stderr, exitCode } =
-              await this.commandProcessExecutionFactory
-                .createCommandProcessExecution({
-                  command: pythonPath,
-                  args: ["-m", "venv", venvDir],
-                  cwd: workspacePath,
-                  envVars: this.pythonEnvironment.getEnvironmentVariables(),
-                })
-                .completeWithTerminalOutput();
-            if (exitCode || !existsSync(venvPython)) {
-              // Debian without python3-venv leaves an environment without pip,
-              // which the next attempt would take for a working one.
-              if (!venvDirExisted) {
-                try {
-                  rmSync(venvDir, { recursive: true, force: true });
-                } catch (error) {
-                  // A file still in use. Why the creation failed matters more.
-                  this.dbtTerminal.debug(
-                    "walkthroughCommands:offerVenvInstall",
-                    `Could not remove ${venvDir}`,
-                    error,
-                  );
-                }
-              }
-              throw new Error(
-                // Debian's advice comes on stdout, next to any warning.
-                [stdout, stderr].filter(Boolean).join("\n") ||
-                  `Failed to create a virtual environment at ${venvDir}`,
-              );
-            }
-          }
-          // A .venv that was there already may have no pip, as uv makes them.
-          if (
-            (await this.probePipInstallTarget(venvPython)) === "venvWithoutPip"
-          ) {
-            await this.addPip(venvPython);
-          }
-          await this.runPipInstall(venvPython, installArgs);
+          await ensureWorkspaceVenv(this.pipRunner, pythonPath, workspacePath);
+          await runPipInstall(this.pipRunner, venvPython, installArgs);
           // Point the interpreter at the venv before re-detecting so detection
           // resolves dbt from the new environment.
           await config.update("dbtPythonPathOverride", venvPython);
@@ -707,7 +609,7 @@ export class WalkthroughCommands {
       },
       async () => {
         try {
-          await this.runPipInstall(pythonPath, [
+          await runPipInstall(this.pipRunner, pythonPath, [
             ...installArgs,
             "--break-system-packages",
           ]);
