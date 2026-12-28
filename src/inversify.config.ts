@@ -70,6 +70,10 @@ import { ConversationService } from "./services/conversationService";
 import { DbtLineageService } from "./services/dbtLineageService";
 import { DbtTestService } from "./services/dbtTestService";
 import { DiagnosticsOutputChannel } from "./services/diagnosticsOutputChannel";
+import {
+  DbtGenerationRouter,
+  DipprDbtGeneration,
+} from "./services/dipprDbtGeneration";
 import { DocGenService } from "./services/docGenService";
 import { FileService } from "./services/fileService";
 import { QueryManifestService } from "./services/queryManifestService";
@@ -848,6 +852,19 @@ container
   .inSingletonScope();
 
 container
+  .bind(DbtGenerationRouter)
+  .toDynamicValue((context) => {
+    const projects = context.container.get(DBTProjectContainer);
+    const altimateRequest = context.container.get(AltimateRequest);
+    return new DbtGenerationRouter(
+      altimateRequest,
+      new DipprDbtGeneration(() => projects.secrets, altimateRequest),
+      context.container.get("DBTTerminal"),
+    );
+  })
+  .inSingletonScope();
+
+container
   .bind(DiagnosticsOutputChannel)
   .toDynamicValue(() => {
     return new DiagnosticsOutputChannel();
@@ -864,6 +881,7 @@ container
       context.container.get(QueryManifestService),
       context.container.get("DBTTerminal"),
       context.container.get(AltimateAuthService),
+      context.container.get(DbtGenerationRouter),
     );
   })
   .inSingletonScope();
