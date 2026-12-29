@@ -1,5 +1,6 @@
+import type { DBTTerminal } from "@altimateai/dbt-integration";
 import { env, Memento, Uri, window } from "vscode";
-import { AltimateRequest } from "../altimate";
+import type { AltimateRequest } from "../altimate";
 import type { TelemetryService } from "../telemetry";
 import { TelemetryEvents } from "../telemetry/events";
 import { secureUrl } from "./dipprSignIn";
@@ -9,6 +10,71 @@ const STATUSES = ["not_started", "running", "failed", "migrated"];
 const MIGRATE_PATH = "/settings/migrate-to-dippr";
 
 let credentialsGeneration = 0;
+
+// A workspace that moved stays moved; one that has not may move while VS Code is open.
+const NOT_MOVED_RECHECK_MS = 5 * 60 * 1000;
+let movedAnswer:
+  | { account: string; generation: number; moved: boolean; at: number }
+  | undefined;
+
+// Called once an account is first known to have moved: SaaS-only state (credits) is dropped then.
+const movedListeners: Array<() => void> = [];
+
+/** Runs `fn` whenever the current account becomes known to have moved to Dippr. */
+export function onKnownMovedToDippr(fn: () => void): void {
+  movedListeners.push(fn);
+}
+
+function rememberMoved(account: string, generation: number, moved: boolean) {
+  if (generation !== credentialsGeneration) {
+    return;
+  }
+  const known = movedAnswer;
+  const sameAccount =
+    known?.account === account && known.generation === generation;
+  // A lookup that started before the move and answered after it must not undo it.
+  if (sameAccount && known.moved && !moved) {
+    return;
+  }
+  movedAnswer = { account, generation, moved, at: Date.now() };
+  if (moved && !(sameAccount && known.moved)) {
+    for (const fn of movedListeners) {
+      try {
+        fn();
+      } catch {
+        // A listener never changes the answer.
+      }
+    }
+  }
+}
+
+/** The signed-in Altimate account and the credentials generation it was read under. */
+export function altimateAccount(
+  request: Pick<AltimateRequest, "getInstanceName" | "getAltimateUrl">,
+): { account: string; generation: number } | undefined {
+  const instance = request.getInstanceName();
+  if (!instance) {
+    return undefined;
+  }
+  return {
+    account: `${request.getAltimateUrl()}|${instance}`,
+    generation: credentialsGeneration,
+  };
+}
+
+/** Whether the credentials or the account changed since `before` was read. */
+export function altimateAccountChanged(
+  request: Pick<AltimateRequest, "getInstanceName" | "getAltimateUrl">,
+  before: { account: string; generation: number },
+): boolean {
+  const now = altimateAccount(request);
+  return (
+    now?.account !== before.account || now.generation !== before.generation
+  );
+}
+
+// One tenant-info read at a time per account and credentials generation.
+const movedLookups = new Map<string, Promise<boolean>>();
 
 export const DIPPR_NOTICE_EVENTS = {
   shown: TelemetryEvents["DipprMigration/NoticeShown"],
@@ -57,6 +123,86 @@ function answerName(answer: string | undefined, action: string): string {
  */
 export function noteAltimateCredentialsChanged(): void {
   credentialsGeneration++;
+}
+
+/** Bumped by every change of Altimate key, instance or URL. */
+export function altimateCredentialsGeneration(): number {
+  return credentialsGeneration;
+}
+
+/** The last answer read for the current credentials: true only once it said moved. */
+export function knownMovedToDippr(): boolean {
+  return movedAnswer?.generation === credentialsGeneration && movedAnswer.moved;
+}
+
+/**
+ * Whether the signed-in Altimate workspace has moved to Dippr (tenant-info `dipprMigrationStatus`
+ * is `migrated`). False when there is no tenant or tenant-info cannot be read, so callers keep using
+ * the SaaS backend as before.
+ */
+export async function workspaceMovedToDippr(
+  request: AltimateRequest,
+  log?: Pick<DBTTerminal, "debug">,
+): Promise<boolean> {
+  const current = altimateAccount(request);
+  if (!current) {
+    return false;
+  }
+  const { account, generation } = current;
+  const known = movedAnswer;
+  if (
+    known?.account === account &&
+    known.generation === generation &&
+    (known.moved || Date.now() - known.at < NOT_MOVED_RECHECK_MS)
+  ) {
+    return known.moved;
+  }
+  const key = `${generation}|${account}`;
+  let lookup = movedLookups.get(key);
+  if (!lookup) {
+    lookup = readMoved(request, current, log).finally(() =>
+      movedLookups.delete(key),
+    );
+    movedLookups.set(key, lookup);
+  }
+  const moved = await lookup;
+  // The answer belongs to the account it was read for: ask again for the one signed in now.
+  if (altimateAccountChanged(request, current)) {
+    return workspaceMovedToDippr(request, log);
+  }
+  return moved;
+}
+
+async function readMoved(
+  request: AltimateRequest,
+  { account, generation }: { account: string; generation: number },
+  log?: Pick<DBTTerminal, "debug">,
+): Promise<boolean> {
+  let moved: boolean;
+  try {
+    const info = await request.fetch<{ dipprMigrationStatus?: unknown }>(
+      "auth/tenant-info",
+      { method: "GET" },
+    );
+    moved = info?.dipprMigrationStatus === "migrated";
+  } catch (e) {
+    log?.debug(
+      "dipprMigration",
+      `Could not read tenant-info, so this workspace is treated as not moved to Dippr: ${
+        e instanceof Error ? e.message : String(e)
+      }`,
+    );
+    return false;
+  }
+  rememberMoved(account, generation, moved);
+  // The notice may have learned meanwhile that it moved: that answer wins.
+  const known = movedAnswer;
+  return (
+    moved ||
+    (known?.account === account &&
+      known.generation === generation &&
+      known.moved)
+  );
 }
 
 /** The migrate page on the tenant's frontend: https (http only on loopback), no userinfo. */
@@ -117,6 +263,7 @@ export async function showDipprMigrationNotice(
       return skip("tenantInfoUnreadable");
     }
     status = rawStatus as Status;
+    rememberMoved(`${apiUrl}|${instance}`, generation, status === "migrated");
     // The offer is an operator flag the move leaves alone: a moved tenant is told so even once it is off.
     if (status !== "migrated" && info.dipprMigration !== "offered") {
       return skip("offerOff");

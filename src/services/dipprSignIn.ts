@@ -4,6 +4,7 @@
 // authorization server metadata, dynamic client registration, PKCE), so the MCP SDK's `auth()` runs
 // the flow and refreshes tokens. This file supplies the parts the SDK leaves to the client: where the
 // tokens live (VS Code SecretStorage, per Dippr origin) and the loopback redirect the browser returns to.
+import type { OAuthDiscoveryState } from "@modelcontextprotocol/sdk/client/auth.js";
 import {
   auth,
   OAuthClientProvider,
@@ -13,6 +14,7 @@ import type {
   OAuthClientMetadata,
   OAuthTokens,
 } from "@modelcontextprotocol/sdk/shared/auth.js";
+import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { randomBytes } from "crypto";
 import http from "http";
 import type { AddressInfo } from "net";
@@ -43,6 +45,30 @@ export const SIGNED_OUT_DURING_SIGN_IN =
 
 type Saved = { client?: OAuthClientInformationMixed; tokens?: OAuthTokens };
 
+/**
+ * Which Dippr token a DipprSessions keeps. The MCP sign-in is bound to the MCP server and carries
+ * the scopes it advertises. A management sign-in is bound (RFC 8707 `resource`) to the workspace's
+ * own origin, the audience the gateway's RPCs accept, and asks for its scope by name: Dippr keeps
+ * such scopes out of what the MCP server advertises, so it has its own client registration.
+ */
+export type DipprAudience = {
+  /** The SecretStorage key prefix; the MCP server's origin completes the key. */
+  store: string;
+  /** Scopes asked for by name, at registration and sign-in. */
+  scope?: string;
+  /** The RFC 8707 resource; without it, the MCP server's own. */
+  resource?: string;
+  /**
+   * The authorization server the sign-in must come from, whatever the MCP server's metadata names.
+   * The SDK stamps saved tokens with it, so a sign-in from another server can be told apart.
+   */
+  issuer?: string;
+};
+
+export const MCP_AUDIENCE: DipprAudience = { store: "dippr.oauth" };
+/** Where management-audience sign-ins are kept; signing out of Dippr clears them too. */
+export const MANAGEMENT_STORE = "dippr.oauth.management";
+
 const isLoopback = (u: URL) =>
   ["localhost", "127.0.0.1", "[::1]"].includes(u.hostname);
 
@@ -63,13 +89,28 @@ class DipprOAuthProvider implements OAuthClientProvider {
   /** The tokens this provider last read, so a failed refresh clears only those. */
   private read?: OAuthTokens;
 
+  /** Set only for an audience other than the MCP server's own. */
+  validateResourceURL?: () => Promise<URL>;
+
   constructor(
     private readonly sessions: DipprSessions,
     private readonly mcpUrl: string,
     /** The sign-out count when this provider was made; a later sign-out voids its writes. */
     private readonly generation: number,
     private readonly interactive?: Interactive,
-  ) {}
+  ) {
+    const resource = sessions.audience.resource;
+    if (resource) {
+      this.validateResourceURL = async () => new URL(resource);
+    }
+    const issuer = sessions.audience.issuer;
+    if (issuer) {
+      this.discoveryState = () => ({ authorizationServerUrl: issuer });
+    }
+  }
+
+  /** Set only for an audience bound to one authorization server: the SDK then uses no other. */
+  discoveryState?: () => OAuthDiscoveryState;
 
   // Always set, so the SDK never falls back to a client-credentials grant.
   get redirectUrl(): string {
@@ -83,6 +124,9 @@ class DipprOAuthProvider implements OAuthClientProvider {
       grant_types: ["authorization_code", "refresh_token"],
       response_types: ["code"],
       token_endpoint_auth_method: "none",
+      ...(this.sessions.audience.scope && {
+        scope: this.sessions.audience.scope,
+      }),
     };
   }
 
@@ -233,6 +277,34 @@ async function listenForCallback(
   };
 }
 
+/**
+ * Refuses every sign-in request to a server that is not https (plain http only to this machine), so
+ * a refresh token, an authorization code or a PKCE verifier never travels in the clear. The SDK
+ * swallows a failed refresh, so `refused()` says what was refused.
+ */
+function secureOnly(base: FetchLike = fetch) {
+  let refused: Error | undefined;
+  const fetchFn: FetchLike = async (url, init) => {
+    const target = new URL(url);
+    if (!secureUrl(target)) {
+      refused ??= new Error(
+        `Dippr's sign-in server must use https, so nothing was sent to ${target.origin}.`,
+      );
+      throw refused;
+    }
+    return base(url, init);
+  };
+  return {
+    fetchFn,
+    refused: () => refused,
+    throwIfRefused() {
+      if (refused) {
+        throw refused;
+      }
+    },
+  };
+}
+
 /** A cancel or timeout as one rejected promise and an abort signal for the network calls. */
 function stopper(timeoutMs: number, cancel?: CancellationToken) {
   const abort = new AbortController();
@@ -273,10 +345,14 @@ const keyStates = new WeakMap<SecretStorage, Map<string, KeyState>>();
 
 /** A person's Dippr sign-ins, one per Dippr origin, kept in VS Code's SecretStorage. */
 export class DipprSessions {
-  constructor(private readonly secrets: SecretStorage) {}
+  constructor(
+    private readonly secrets: SecretStorage,
+    readonly audience: DipprAudience = MCP_AUDIENCE,
+  ) {}
 
-  private key(mcpUrl: string) {
-    return `dippr.oauth:${new URL(mcpUrl).origin}`;
+  /** Where the sign-in for `mcpUrl` is kept: one per audience and origin. */
+  key(mcpUrl: string) {
+    return `${this.audience.store}:${new URL(mcpUrl).origin}`;
   }
 
   private keyState(key: string): KeyState {
@@ -377,6 +453,29 @@ export class DipprSessions {
     return new DipprOAuthProvider(this, mcpUrl, this.generation(mcpUrl));
   }
 
+  /**
+   * Renews the saved sign-in with its refresh token, without a browser. Throws DipprSignInNeeded
+   * when there is none or Dippr no longer accepts it.
+   */
+  async refresh(mcpUrl: string, fetchFn?: FetchLike): Promise<void> {
+    // Without a refresh token the SDK would register a client only to ask for a browser.
+    if (!(await this.load(mcpUrl)).tokens?.refresh_token) {
+      throw new DipprSignInNeeded();
+    }
+    const guarded = secureOnly(fetchFn);
+    try {
+      await auth(this.provider(mcpUrl), {
+        serverUrl: mcpUrl,
+        scope: this.audience.scope,
+        fetchFn: guarded.fetchFn,
+      });
+    } catch (e) {
+      // The SDK turns a failed refresh into a request for the browser: say why instead.
+      throw guarded.refused() ?? e;
+    }
+    guarded.throwIfRefused();
+  }
+
   /** Signs the person in through their browser and keeps the tokens. */
   async signIn(
     mcpUrl: string,
@@ -392,9 +491,14 @@ export class DipprSessions {
     // Owns the loopback listener from the moment it starts, even when the sign-in stops first.
     let starting: Promise<Callback> | undefined;
     // Discovery, registration and the token exchange stop with the sign-in, not after it.
-    const fetchFn = (url: string | URL, init?: RequestInit) =>
-      fetch(url, { ...init, signal: run.signal });
-    const until = <T>(p: Promise<T>) => Promise.race([p, run.stop]);
+    const guarded = secureOnly((url, init) =>
+      fetch(url, { ...init, signal: run.signal }),
+    );
+    const fetchFn = guarded.fetchFn;
+    const until = <T>(p: Promise<T>) =>
+      Promise.race([p, run.stop]).catch((e) => {
+        throw guarded.refused() ?? e;
+      });
     try {
       if (run.stopped()) {
         await run.stop;
@@ -415,15 +519,28 @@ export class DipprSessions {
       };
       // A still-valid refresh token signs in without the browser.
       if (
-        (await until(auth(provider, { serverUrl: mcpUrl, fetchFn }))) ===
-        "AUTHORIZED"
+        (await until(
+          auth(provider, {
+            serverUrl: mcpUrl,
+            scope: this.audience.scope,
+            fetchFn,
+          }),
+        )) === "AUTHORIZED"
       ) {
+        guarded.throwIfRefused();
         keptOrThrow();
         return;
       }
+      // A refused refresh would otherwise go on to the browser for a token it cannot send.
+      guarded.throwIfRefused();
       const code = await until(callback.code);
       const done = await until(
-        auth(provider, { serverUrl: mcpUrl, authorizationCode: code, fetchFn }),
+        auth(provider, {
+          serverUrl: mcpUrl,
+          authorizationCode: code,
+          scope: this.audience.scope,
+          fetchFn,
+        }),
       );
       if (done !== "AUTHORIZED") {
         throw new Error("Dippr did not finish the sign-in. Try again.");

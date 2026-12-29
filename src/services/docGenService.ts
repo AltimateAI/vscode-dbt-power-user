@@ -29,6 +29,12 @@ import {
   Source,
 } from "../webview_provider/docsEditPanel";
 import { AltimateAuthService } from "./altimateAuthService";
+import {
+  DbtGenerationRouter,
+  GenerationPath,
+  generationPathOf,
+  Routed,
+} from "./dipprDbtGeneration";
 import { QueryManifestService } from "./queryManifestService";
 
 interface DBTDocumentationMessage {
@@ -90,6 +96,7 @@ export class DocGenService {
     @inject("DBTTerminal")
     private dbtTerminal: DBTTerminal,
     private altimateAuthService: AltimateAuthService,
+    private dbtGeneration: DbtGenerationRouter,
   ) {}
 
   private getCompiledDocumentationFromNode(
@@ -141,64 +148,58 @@ export class DocGenService {
     columnIndexCount: number | undefined = undefined,
     sessionID: string | undefined = undefined,
     isBulkGen: boolean = false,
-  ): Promise<DocsGenerateResponse | undefined> {
-    return new Promise(async (resolve, reject) => {
-      if (!documentation) {
-        return resolve(undefined);
+  ): Promise<Routed<DocsGenerateResponse> | undefined> {
+    if (!documentation) {
+      return undefined;
+    }
+    try {
+      return await this.dbtGeneration.generateDocs({
+        columns,
+        dbt_model: {
+          model_name: documentation.name,
+          model_description: message.description,
+          compiled_sql: compiledSql,
+          columns: message.columns.map((column: any) => ({
+            column_name: column.name,
+            description: column.description,
+            data_type: column.type,
+          })),
+          adapter,
+        },
+        gen_model_description: false,
+        user_instructions: message.user_instructions,
+        follow_up_instructions: message.follow_up_instructions,
+        column_index_count: columnIndexCount,
+        session_id: sessionID,
+        is_bulk_gen: isBulkGen,
+      });
+    } catch (err) {
+      this.dbtTerminal.debug(
+        "docGenService:generateDocsForColumn",
+        "error while generating column doc" + err,
+        columns,
+      );
+      if (!(err instanceof RateLimitException)) {
+        throw err;
       }
-
-      try {
-        const result = await this.altimateRequest.generateModelDocsV2({
-          columns,
-          dbt_model: {
-            model_name: documentation.name,
-            model_description: message.description,
-            compiled_sql: compiledSql,
-            columns: message.columns.map((column: any) => ({
-              column_name: column.name,
-              description: column.description,
-              data_type: column.type,
-            })),
+      // The retry's own result or failure settles this request.
+      return new Promise((resolve, reject) => {
+        setTimeout(() => {
+          this.dbtTerminal.debug(
+            "docGenService:generateDocsForColumn",
+            "retrying generating column doc",
+            columns,
+          );
+          this.generateDocsForColumn(
+            documentation,
+            compiledSql,
             adapter,
-          },
-          gen_model_description: false,
-          user_instructions: message.user_instructions,
-          follow_up_instructions: message.follow_up_instructions,
-          column_index_count: columnIndexCount,
-          session_id: sessionID,
-          is_bulk_gen: isBulkGen,
-        });
-
-        return resolve(result);
-      } catch (err) {
-        this.dbtTerminal.debug(
-          "docGenService:generateDocsForColumn",
-          "error while generating column doc" + err,
-          columns,
-        );
-
-        if (err instanceof RateLimitException) {
-          setTimeout(async () => {
-            this.dbtTerminal.debug(
-              "docGenService:generateDocsForColumn",
-              "retrying generating column doc",
-              columns,
-            );
-            return resolve(
-              await this.generateDocsForColumn(
-                documentation,
-                compiledSql,
-                adapter,
-                message,
-                columns,
-              ),
-            );
-          }, err.retryAfter);
-          return;
-        }
-        reject(err);
-      }
-    });
+            message,
+            columns,
+          ).then(resolve, reject);
+        }, err.retryAfter);
+      });
+    }
   }
 
   private async transmitAIGeneratedColumnDocs(
@@ -523,6 +524,7 @@ export class DocGenService {
         }
         try {
           const results: (DocsGenerateResponse | undefined)[] = [];
+          const paths = new Set<GenerationPath>();
           const progressMessage =
             columns.length > COLUMNS_PER_CHUNK
               ? `Generating documentation for ${columns.length} columns`
@@ -554,7 +556,10 @@ export class DocGenService {
                 sessionID,
                 isBulkGen,
               );
-              results.push(chunkResult);
+              results.push(chunkResult?.result);
+              if (chunkResult) {
+                paths.add(chunkResult.path);
+              }
               this.dbtTerminal.debug(
                 "docGenService:generateDocsForColumns",
                 "generate docs for columns chunk result",
@@ -601,6 +606,8 @@ export class DocGenService {
           this.telemetry.endTelemetryEvent(telemetryEventName, undefined, {
             model: documentation?.name || "",
             columns: columns.join(","),
+            // Every service a chunk went to; "unattempted" when no chunk was sent.
+            generationPath: [...paths].sort().join(",") || "unattempted",
           });
         } catch (error) {
           if (error instanceof ExecutionsExhaustedException) {
@@ -617,6 +624,7 @@ export class DocGenService {
           this.telemetry.endTelemetryEvent(telemetryEventName, error, {
             model: documentation?.name || "",
             columns: columns.join(","),
+            generationPath: generationPathOf(error),
           });
         }
       },
@@ -660,33 +668,32 @@ export class DocGenService {
           const sessionID = `${
             env.sessionId
           }-${documentation?.name}-numColumns-0-${Date.now()}`;
-          const generateDocsForModel =
-            await this.altimateRequest.generateModelDocsV2({
-              columns: [],
-              dbt_model: {
-                model_name: documentation?.name,
-                model_description: message.description,
-                compiled_sql: compiledSql,
-                columns: message.columns.map((column: any) => ({
-                  column_name: column.name,
-                  description: column.description,
-                  data_type: column.type,
-                  modelName: documentation?.name,
-                })),
-                adapter: project.getAdapterType(),
-              },
-              prompt_hint: message.promptHint || "generate",
-              gen_model_description: true,
-              user_instructions: {
-                ...message.user_instructions,
-                prompt_hint:
-                  message.user_instructions.prompt_hint || "generate",
-              },
-              follow_up_instructions: message.follow_up_instructions,
-              column_index_count: columnIndexCount,
-              session_id: sessionID,
-              is_bulk_gen: isBulkGen,
-            });
+          const routed = await this.dbtGeneration.generateDocs({
+            columns: [],
+            dbt_model: {
+              model_name: documentation?.name,
+              model_description: message.description,
+              compiled_sql: compiledSql,
+              columns: message.columns.map((column: any) => ({
+                column_name: column.name,
+                description: column.description,
+                data_type: column.type,
+                modelName: documentation?.name,
+              })),
+              adapter: project.getAdapterType(),
+            },
+            prompt_hint: message.promptHint || "generate",
+            gen_model_description: true,
+            user_instructions: {
+              ...message.user_instructions,
+              prompt_hint: message.user_instructions.prompt_hint || "generate",
+            },
+            follow_up_instructions: message.follow_up_instructions,
+            column_index_count: columnIndexCount,
+            session_id: sessionID,
+            is_bulk_gen: isBulkGen,
+          });
+          const generateDocsForModel = routed.result;
 
           if (
             !generateDocsForModel ||
@@ -705,6 +712,7 @@ export class DocGenService {
             undefined,
             {
               model: documentation?.name || "",
+              generationPath: routed.path,
             },
           );
         } catch (error) {
@@ -724,6 +732,7 @@ export class DocGenService {
             error,
             {
               model: documentation?.name || "",
+              generationPath: generationPathOf(error),
             },
           );
         }

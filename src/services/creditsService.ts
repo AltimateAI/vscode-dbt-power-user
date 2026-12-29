@@ -1,6 +1,13 @@
 import { ExecutionsExhaustedException } from "@altimateai/dbt-integration";
 import { env, Uri, window } from "vscode";
 import { AltimateRequest } from "../altimate";
+import {
+  altimateAccount,
+  altimateCredentialsGeneration,
+  knownMovedToDippr,
+  onKnownMovedToDippr,
+  workspaceMovedToDippr,
+} from "./dipprMigrationNotice";
 
 export interface CreditsInfo {
   available_executions: number;
@@ -43,13 +50,32 @@ function broadcastCredits(available: number | null): void {
   }
 }
 
+// SaaS credits do not apply to a workspace that moved to Dippr, however the move was learned.
+onKnownMovedToDippr(() => clearCachedCredits());
+
 export async function fetchAndCacheCredits(
   altimateRequest: AltimateRequest,
 ): Promise<CreditsInfo | null> {
   try {
+    // SaaS credits do not apply to a workspace that moved to Dippr, and Dippr's are not read here.
+    // Learning that it moved already cleared them (onKnownMovedToDippr above).
+    if (await workspaceMovedToDippr(altimateRequest)) {
+      return null;
+    }
+    const account = altimateAccount(altimateRequest)?.account;
+    const generation = altimateCredentialsGeneration();
     const data = await altimateRequest.fetch<
       CreditsInfo & { total_available_executions?: number }
     >("payment/credits");
+    // An answer for credentials since replaced, or for a workspace since known to have moved, is
+    // not shown: it would put back a balance that no longer applies.
+    if (
+      knownMovedToDippr() ||
+      generation !== altimateCredentialsGeneration() ||
+      account !== altimateAccount(altimateRequest)?.account
+    ) {
+      return null;
+    }
     cachedCredits = {
       // Backend (`GET /payment/credits`) returns `total_available_executions`.
       // Fall back to `available_executions` for compatibility.
@@ -73,6 +99,9 @@ export function getCachedCredits(): CreditsInfo | null {
 }
 
 export function updateCachedAvailableExecutions(remaining: number): void {
+  if (knownMovedToDippr()) {
+    return;
+  }
   if (cachedCredits) {
     cachedCredits.available_executions = remaining;
   } else {

@@ -11,6 +11,7 @@ import { NotebookItem, NotebookSchema, PreconfiguredNotebookItem } from "@lib";
 import { inject } from "inversify";
 import type { RequestInit } from "node-fetch";
 import * as vscode from "vscode";
+import { workspaceMovedToDippr } from "./services/dipprMigrationNotice";
 
 export class UserInputError extends Error {}
 
@@ -224,7 +225,7 @@ export interface CreateDbtTestRequest {
   user_request?: string;
 }
 
-interface DocsGenerateModelRequestV2 {
+export interface DocsGenerateModelRequestV2 {
   columns: string[];
   dbt_model: DbtModel;
   user_instructions?: {
@@ -409,7 +410,8 @@ export class AltimateRequest {
     return this.altimateHttpClient.uploadToS3(endpoint, fetchArgs, filePath);
   }
 
-  private throwIfLocalMode(endpoint: string) {
+  /** Throws the local-mode error for an endpoint that would send data off this machine. */
+  throwIfLocalMode(endpoint: string) {
     try {
       this.altimateHttpClient.throwIfLocalMode(endpoint);
     } catch (error) {
@@ -830,7 +832,11 @@ export class AltimateRequest {
     });
   }
 
+  // Credit-only, like trackBulkTestGen below.
   async bulkDocsPropCredit(req: BulkDocsPropRequest) {
+    if (await workspaceMovedToDippr(this, this.dbtTerminal)) {
+      return { ok: true };
+    }
     return this.fetch<FeedbackResponse>("dbt/v4/bulk-docs-prop-credits", {
       method: "POST",
       body: JSON.stringify(req),
@@ -891,7 +897,12 @@ export class AltimateRequest {
     );
   }
 
+  // Credit-only calls with no model call. A workspace that moved to Dippr has nothing to meter
+  // here, and the backend refuses these calls for it.
   async trackBulkTestGen(sessionId: string) {
+    if (await workspaceMovedToDippr(this, this.dbtTerminal)) {
+      return { ok: true };
+    }
     return this.fetch<{ ok: boolean }>(`dbt/v2/bulk_test_gen`, {
       method: "POST",
       body: JSON.stringify({ session_id: sessionId }),

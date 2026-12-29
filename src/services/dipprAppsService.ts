@@ -27,6 +27,7 @@ import {
 import {
   DipprSessions,
   DipprSignInNeeded,
+  MANAGEMENT_STORE,
   OpenBrowser,
   secureUrl,
 } from "./dipprSignIn";
@@ -555,7 +556,20 @@ export class DipprAppsCommands {
     if (!cfg) {
       return;
     }
-    await this.sessions().signOut(cfg.mcpUrl);
+    // The dbt docs sign-in (dipprDbtGeneration.ts) is the same person's. Each is cleared even when
+    // clearing the other fails.
+    const cleared = await Promise.allSettled([
+      this.sessions().signOut(cfg.mcpUrl),
+      new DipprSessions(this.secrets(), {
+        store: MANAGEMENT_STORE,
+      }).signOut(cfg.mcpUrl),
+    ]);
+    const failed = cleared.find(
+      (r): r is PromiseRejectedResult => r.status === "rejected",
+    );
+    if (failed) {
+      throw failed.reason;
+    }
     info(DIPPR_SIGNED_OUT);
   }
 

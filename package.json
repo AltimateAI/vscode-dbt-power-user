@@ -90,7 +90,7 @@
             "type": "string",
             "scope": "application",
             "default": "",
-            "markdownDescription": "Your Dippr workspace's MCP server URL. Set by Connect to Dippr; used to connect your apps (**Power User for dbt: Connect an app**)."
+            "markdownDescription": "Your Dippr workspace's MCP server URL, such as `https://<workspace>.mcp.<domain>/`. Used to connect your apps (**Power User for dbt: Connect an app**). For an Altimate workspace that moved to Dippr, dbt docs are generated in the Dippr workspace Altimate names for you; set this to use another one."
           },
           "dbt.dipprApiKey": {
             "type": "string",
