@@ -209,7 +209,7 @@ export class NewLineagePanel
   // Projects whose missing manifest was already logged, so an editor switch
   // does not repeat the same "No event found" log and telemetry event until
   // the project's manifest state changes.
-  private noManifestReportedProjects: Set<string> | undefined;
+  private noManifestReportedProjects = new Set<string>();
   private renderedBlocking: string | undefined;
   private rebuildInProgress = false;
   // One lineageStateShown per card kind (and packages variant), and one setup
@@ -290,6 +290,9 @@ export class NewLineagePanel
 
   eventMapChanged(eventMap: Map<string, ManifestCacheProjectAddedEvent>): void {
     this.eventMap = eventMap;
+    for (const projectRoot of eventMap.keys()) {
+      this.noManifestReportedProjects.delete(projectRoot);
+    }
     this.renderStartingNode();
   }
 
@@ -1856,9 +1859,6 @@ export class NewLineagePanel
       event?.currentDocument?.uri?.fsPath ??
       "";
     if (!event?.event) {
-      if (!this.noManifestReportedProjects) {
-        this.noManifestReportedProjects = new Set();
-      }
       if (!this.noManifestReportedProjects.has(projectKey)) {
         this.noManifestReportedProjects.add(projectKey);
         this.dbtTerminal.info("Lineage:getStartingNode", "No event found");
@@ -1868,7 +1868,7 @@ export class NewLineagePanel
         ...this.getNoGraphState(),
       };
     }
-    this.noManifestReportedProjects?.delete(projectKey);
+    this.noManifestReportedProjects.delete(projectKey);
     const { nodeMetaMap, functionMetaMap } = event.event;
     const editor = window.activeTextEditor;
     const tableName = this.getFilename();

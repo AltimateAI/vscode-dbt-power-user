@@ -30,6 +30,7 @@ describe("NewLineagePanel", () => {
     // We only need the methods under test and the _panel webview stub.
     panel = Object.create(NewLineagePanel.prototype);
     (panel as any).servedNeighbours = new Map();
+    (panel as any).noManifestReportedProjects = new Set();
 
     // Stub the internal webview panel so postMessage is captured.
     (panel as any)._panel = {
@@ -335,69 +336,117 @@ describe("NewLineagePanel", () => {
   });
 
   describe("getStartingNode — missing manifest telemetry", () => {
+    type MissingManifestPanel = {
+      queryManifestService: {
+        getEventByCurrentProject: jest.Mock;
+        getProject: jest.Mock;
+      };
+      dbtTerminal: { info: jest.Mock };
+      getNoGraphState: jest.Mock;
+      getStartingNode: () => unknown;
+      eventMapChanged: (eventMap: Map<string, unknown>) => void;
+    };
+
     const manifestEvent = {
       event: {
         nodeMetaMap: { lookupByBaseName: jest.fn().mockReturnValue(undefined) },
         functionMetaMap: { get: jest.fn().mockReturnValue(undefined) },
       },
     };
+    let testPanel: MissingManifestPanel;
+    const testWindow = window as unknown as { activeTextEditor: unknown };
 
     beforeEach(() => {
-      (window as any).activeTextEditor = undefined;
-      (panel as any).getNoGraphState = jest.fn().mockReturnValue({});
+      testPanel = panel as unknown as MissingManifestPanel;
+      testWindow.activeTextEditor = undefined;
+      testPanel.getNoGraphState = jest.fn().mockReturnValue({});
     });
 
     it("logs once while a project has no manifest and resets when it appears", () => {
-      (panel as any).queryManifestService.getEventByCurrentProject = jest
+      const getProject = jest
+        .fn()
+        .mockReturnValue({ projectRoot: { fsPath: "/ws/project-a" } });
+      testPanel.queryManifestService.getProject = getProject;
+      testPanel.queryManifestService.getEventByCurrentProject = jest
         .fn()
         .mockReturnValue(undefined);
 
-      (panel as any).getStartingNode();
-      (panel as any).getStartingNode();
-      (panel as any).getStartingNode();
+      testPanel.getStartingNode();
+      testPanel.getStartingNode();
+      testPanel.getStartingNode();
 
-      expect((panel as any).dbtTerminal.info).toHaveBeenCalledTimes(1);
-      expect((panel as any).dbtTerminal.info).toHaveBeenCalledWith(
+      expect(testPanel.dbtTerminal.info).toHaveBeenCalledTimes(1);
+      expect(testPanel.dbtTerminal.info).toHaveBeenCalledWith(
         "Lineage:getStartingNode",
         "No event found",
       );
 
       // The manifest becomes available, so the next missing-manifest state is
       // a new state change and should be reported once again.
-      (panel as any).queryManifestService.getEventByCurrentProject = jest
+      testPanel.queryManifestService.getEventByCurrentProject = jest
         .fn()
         .mockReturnValue(manifestEvent);
-      (panel as any).getStartingNode();
+      testPanel.getStartingNode();
 
-      (panel as any).queryManifestService.getEventByCurrentProject = jest
+      testPanel.queryManifestService.getEventByCurrentProject = jest
         .fn()
         .mockReturnValue(undefined);
-      (panel as any).getStartingNode();
-      (panel as any).getStartingNode();
+      testPanel.getStartingNode();
+      testPanel.getStartingNode();
 
-      expect((panel as any).dbtTerminal.info).toHaveBeenCalledTimes(2);
+      expect(testPanel.dbtTerminal.info).toHaveBeenCalledTimes(2);
+    });
+
+    it("resets reported state when eventMapChanged receives a project while another project is active", () => {
+      const getProject = jest
+        .fn()
+        .mockReturnValue({ projectRoot: { fsPath: "/ws/project-a" } });
+      testPanel.queryManifestService.getProject = getProject;
+      testPanel.queryManifestService.getEventByCurrentProject = jest
+        .fn()
+        .mockReturnValue(undefined);
+
+      testPanel.getStartingNode();
+      expect(testPanel.dbtTerminal.info).toHaveBeenCalledTimes(1);
+
+      // Switch to project B (already has a manifest) while project A's manifest arrives.
+      getProject.mockReturnValue({ projectRoot: { fsPath: "/ws/project-b" } });
+      testPanel.queryManifestService.getEventByCurrentProject = jest
+        .fn()
+        .mockReturnValue(manifestEvent);
+      testPanel.eventMapChanged(new Map([["/ws/project-a", manifestEvent]]));
+
+      // Switching back to project A when its manifest is later lost logs again.
+      getProject.mockReturnValue({ projectRoot: { fsPath: "/ws/project-a" } });
+      testPanel.queryManifestService.getEventByCurrentProject = jest
+        .fn()
+        .mockReturnValue(undefined);
+      testPanel.getStartingNode();
+      testPanel.getStartingNode();
+
+      expect(testPanel.dbtTerminal.info).toHaveBeenCalledTimes(2);
     });
 
     it("logs separately for each project without a manifest", () => {
       const getProject = jest
         .fn()
         .mockReturnValue({ projectRoot: { fsPath: "/ws/project-a" } });
-      (panel as any).queryManifestService.getProject = getProject;
-      (panel as any).queryManifestService.getEventByCurrentProject = jest
+      testPanel.queryManifestService.getProject = getProject;
+      testPanel.queryManifestService.getEventByCurrentProject = jest
         .fn()
         .mockReturnValue(undefined);
 
-      (panel as any).getStartingNode();
-      (panel as any).getStartingNode();
-      expect((panel as any).dbtTerminal.info).toHaveBeenCalledTimes(1);
+      testPanel.getStartingNode();
+      testPanel.getStartingNode();
+      expect(testPanel.dbtTerminal.info).toHaveBeenCalledTimes(1);
 
       getProject.mockReturnValue({ projectRoot: { fsPath: "/ws/project-b" } });
-      (panel as any).getStartingNode();
-      (panel as any).getStartingNode();
-      expect((panel as any).dbtTerminal.info).toHaveBeenCalledTimes(2);
+      testPanel.getStartingNode();
+      testPanel.getStartingNode();
+      expect(testPanel.dbtTerminal.info).toHaveBeenCalledTimes(2);
 
-      (panel as any).getStartingNode();
-      expect((panel as any).dbtTerminal.info).toHaveBeenCalledTimes(2);
+      testPanel.getStartingNode();
+      expect(testPanel.dbtTerminal.info).toHaveBeenCalledTimes(2);
     });
   });
 });
@@ -439,6 +488,7 @@ describe("NewLineagePanel — source YAML rooting", () => {
   beforeEach(() => {
     panel = Object.create(NewLineagePanel.prototype);
     (panel as any).servedNeighbours = new Map();
+    (panel as any).noManifestReportedProjects = new Set();
     (panel as any)._panel = { webview: { postMessage: jest.fn() } };
     (panel as any).altimate = { enabled: jest.fn().mockReturnValue(false) };
     (panel as any).validationProvider = {
@@ -874,6 +924,7 @@ describe("NewLineagePanel — lineage telemetry", () => {
     // The constructor's field initializers, which Object.create skips.
     Object.assign(panel as any, {
       reportedCardKinds: new Set<string>(),
+      noManifestReportedProjects: new Set<string>(),
       servedNeighbours: new Map(),
       setupToastShown: false,
       dbtProjectContainer: { getProjects: () => [] },
@@ -1276,6 +1327,7 @@ describe("NewLineagePanel — stale-graph banner", () => {
     panel = Object.create(NewLineagePanel.prototype);
     Object.assign(panel as any, {
       reportedCardKinds: new Set<string>(),
+      noManifestReportedProjects: new Set<string>(),
       servedNeighbours: new Map(),
       setupToastShown: false,
       dbtProjectContainer: { getProjects: () => [] },
@@ -1900,6 +1952,7 @@ describe("NewLineagePanel — state card", () => {
     panel = Object.create(NewLineagePanel.prototype);
     Object.assign(panel as any, {
       reportedCardKinds: new Set<string>(),
+      noManifestReportedProjects: new Set<string>(),
       servedNeighbours: new Map(),
       reportedErrorKinds: new Set<string>(),
       reportedErrors: new Set<string>(),
@@ -2624,6 +2677,7 @@ describe("NewLineagePanel — partial-graph notice", () => {
     panel = Object.create(NewLineagePanel.prototype);
     Object.assign(panel as any, {
       reportedCardKinds: new Set<string>(),
+      noManifestReportedProjects: new Set<string>(),
       servedNeighbours: new Map(),
       reportedErrorKinds: new Set<string>(),
       reportedErrors: new Set<string>(),
