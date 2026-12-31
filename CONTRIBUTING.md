@@ -166,7 +166,7 @@ For maintainers.
 4. Ask an approver to open the workflow run, choose **Review deployments**, select `marketplace-release` and approve. You can't approve a release you created.
 5. The same VSIX files are published to the Visual Studio Marketplace and Open VSX.
 
-Before approving, check that you expected this release, that its version is right, and that you recognise the changes since the last one. If not, reject it. GitHub drops a release that nobody approves within 30 days. If you re-run failed publish jobs, they need approval again.
+Before approving, check that you expected this release, that its version is right, and that you recognise the changes since the last one. If not, reject it. Approve within four weeks: the built files are deleted after 30 days, and then every job has to be re-run. If you re-run failed publish jobs, they need approval again.
 
 Never move a tag after creating its release: publishing stops if the tag no longer points at the commit that was built.
 

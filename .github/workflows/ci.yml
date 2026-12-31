@@ -146,8 +146,9 @@ jobs:
             *.vsix
             *.vsix.sha256
           if-no-files-found: error
-          # A release can wait 30 days for approval, and publishes this file afterwards.
-          retention-days: ${{ github.event_name == 'release' && 35 || 14 }}
+          # A release publishes this file once approved, which can take weeks. 30 days is the
+          # most this repository allows; CONTRIBUTING.md gives approvers a deadline inside it.
+          retention-days: ${{ github.event_name == 'release' && 30 || 14 }}
           # "Re-run all jobs" uploads again under the same name; v4 artifacts are
           # immutable, so replace the earlier attempt's instead of failing.
           overwrite: true

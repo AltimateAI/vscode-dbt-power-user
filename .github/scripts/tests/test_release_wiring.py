@@ -85,7 +85,7 @@ class ReleaseWiring(unittest.TestCase):
         node = load("actions/common-build/action.yml")["runs"]["steps"][0]
         self.assertEqual(node["with"]["cache"], "${{ inputs.npm-cache }}")
 
-    def test_checked_vsix_outlives_the_30_day_approval_window(self):
+    def test_release_vsix_is_kept_as_long_as_the_repository_allows(self):
         upload = next(
             step
             for step in self.jobs["build"]["steps"]
@@ -93,7 +93,7 @@ class ReleaseWiring(unittest.TestCase):
         )
         self.assertEqual(
             upload["with"]["retention-days"],
-            "${{ github.event_name == 'release' && 35 || 14 }}",
+            "${{ github.event_name == 'release' && 30 || 14 }}",
         )
 
 
