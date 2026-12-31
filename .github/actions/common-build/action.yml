@@ -7,6 +7,10 @@ inputs:
     description: "VS Code target platform (e.g., darwin-arm64). When set, only the matching altimate-core native binary is installed."
     required: false
     default: ""
+  npm-cache:
+    description: "Package manager cache setup-node restores and saves. Empty turns it off."
+    required: false
+    default: "npm"
 
 runs:
   using: "composite"
@@ -15,7 +19,7 @@ runs:
       uses: actions/setup-node@v4
       with:
         node-version: "22"
-        cache: "npm"
+        cache: ${{ inputs.npm-cache }}
         cache-dependency-path: |
           package-lock.json
           webview_panels/package-lock.json
