@@ -156,6 +156,29 @@ When you're done with local development, revert the configuration changes to use
 
 Comprehensive testing is essential for maintaining the extension's stability and reliability. While adding new features or fixing bugs, run tests locally helps ensure your changes don't introduce regressions.
 
+## Releasing
+
+For maintainers.
+
+1. Merge a pull request that bumps `version` in `package.json`.
+2. Create a GitHub release from `master`. Its tag is the bare version, for example `1.2.3`.
+3. `ci.yml` builds and checks one VSIX per platform. It stops if the tag doesn't match `package.json` or the commit isn't on `master`.
+4. Ask an approver to open the workflow run, choose **Review deployments**, select `marketplace-release` and approve. You can't approve a release you created.
+5. The same VSIX files are published to the Visual Studio Marketplace and Open VSX.
+
+Before approving, check that you expected this release, that its version is right, and that you recognise the changes since the last one. If not, reject it. GitHub drops a release that nobody approves within 30 days. If you re-run failed publish jobs, they need approval again.
+
+Never move a tag after creating its release: publishing stops if the tag no longer points at the commit that was built.
+
+### The `marketplace-release` environment
+
+Publishing refuses to start unless this environment exists and is protected. An admin sets it up under **Settings → Environments**:
+
+- **Required reviewers**: the approvers, with **Prevent self-review** on.
+- **Allow administrators to bypass configured protection rules**: off.
+- **Deployment branches and tags**: only tags matching `*.*.*`.
+- **Environment secrets**: `VSCE_PAT` and `OVSX_PAT`. Keep them only here, not as repository secrets.
+
 ## Security
 
 If you identify security vulnerabilities or potential issues, please report them responsibly. Reach out to the maintainers directly to discuss and report the issue privately.

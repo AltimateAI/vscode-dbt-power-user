@@ -50,6 +50,9 @@ jobs:
         uses: ./.github/actions/common-build
         with:
           vsce-target: ${{ matrix.vsce-target }}
+          # A release is built from the registry, checked against the lockfiles: other
+          # workflow runs can write to the shared cache.
+          npm-cache: ${{ github.event_name != 'release' && 'npm' || '' }}
       # A pre-release must be packaged as one: `publish --packagePath` can't mark it.
       - name: Build and package VSIX
         run: npx @vscode/vsce package --target ${{ matrix.vsce-target }} ${{ github.event_name == 'release' && github.event.release.prerelease && '--pre-release' || '' }}
@@ -143,7 +146,8 @@ jobs:
             *.vsix
             *.vsix.sha256
           if-no-files-found: error
-          retention-days: 14
+          # A release can wait 30 days for approval, and publishes this file afterwards.
+          retention-days: ${{ github.event_name == 'release' && 35 || 14 }}
           # "Re-run all jobs" uploads again under the same name; v4 artifacts are
           # immutable, so replace the earlier attempt's instead of failing.
           overwrite: true
@@ -296,8 +300,9 @@ jobs:
           echo "would run: .github/scripts/ovsx-publish.sh $VSIX ${{ matrix.target }} <tag>"
 
   # Tests the release scripts on every PR: the Slack mrkdwn conversion, the Slack text
-  # the release notice would post for 0.70.0 (printed, not sent), and the Open VSX
-  # publish wrapper against a stub ovsx and a local stub API. No secret is referenced.
+  # the release notice would post for 0.70.0 (printed, not sent), the Open VSX publish
+  # wrapper against a stub ovsx and a local stub API, and the checks that run before a
+  # release is approved. No secret is referenced.
   release-scripts-test:
     runs-on: ubuntu-latest
     if: github.event_name == 'pull_request'
@@ -326,6 +331,8 @@ jobs:
           printf '%s\n' "$text" | grep -q "No release notes provided."
       - name: Open VSX publish wrapper against stubs
         run: .github/scripts/tests/test-ovsx-publish.sh
+      - name: Release checks against stubs
+        run: .github/scripts/tests/test-release-gate.sh
 
   # Installs each checked VSIX from `build` into stock VS Code (fresh profile) and checks that
   # Power User activates and parses a dbt project. `upgrade` first installs and launches the
@@ -422,8 +429,42 @@ jobs:
           # A re-run uploads again under the same name: replace the earlier attempt's.
           overwrite: true
 
+  # Runs before anyone is asked to approve, so a bad release never reaches the approver.
+  verify-release:
+    runs-on: ubuntu-latest
+    if: github.event_name == 'release'
+    permissions:
+      actions: read  # read the environment's protection rules
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify package.json version matches release tag
+        run: |
+          PKG_VERSION=$(node -p "require('./package.json').version")
+          TAG_VERSION="${GITHUB_REF_NAME}"
+          if [ "$PKG_VERSION" != "$TAG_VERSION" ]; then
+            echo "::error::package.json version ($PKG_VERSION) does not match release tag ($TAG_VERSION). Bump package.json before tagging — the marketplaces get the version from package.json, not the tag."
+            exit 1
+          fi
+          echo "package.json version $PKG_VERSION matches tag $TAG_VERSION"
+      - name: Check that the tag still points at this commit
+        run: .github/scripts/release-gate.sh tag "$GITHUB_REF_NAME"
+      - name: Check that the commit is on master
+        run: .github/scripts/release-gate.sh master
+      - name: Check that publishing needs approval
+        run: .github/scripts/release-gate.sh approval marketplace-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  # Both publish jobs wait until someone other than the release's author approves the
+  # marketplace-release environment, which holds the marketplace tokens. See CONTRIBUTING.md.
   release-vsstudio-marketplace:
-    needs: build
+    needs: [build, verify-release]
+    environment: marketplace-release
     runs-on: ubuntu-latest
     if: success() && github.event_name == 'release' && startsWith(github.ref, 'refs/tags/')
     permissions:
@@ -446,19 +487,12 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: "npm"
+      # Approval can take days: publish only if the tag has not moved since.
+      - name: Check that the tag still points at this commit
+        run: .github/scripts/release-gate.sh tag "$GITHUB_REF_NAME"
       # Only the publish CLIs at their lockfile versions; nothing is built here.
       - name: Install vsce and ovsx
         run: npm ci --ignore-scripts
-      - name: Verify package.json version matches release tag
-        run: |
-          PKG_VERSION=$(node -p "require('./package.json').version")
-          TAG_VERSION="${GITHUB_REF_NAME}"
-          if [ "$PKG_VERSION" != "$TAG_VERSION" ]; then
-            echo "::error::package.json version ($PKG_VERSION) does not match release tag ($TAG_VERSION). Bump package.json before tagging — vsce publishes the version from package.json, not the tag."
-            exit 1
-          fi
-          echo "package.json version $PKG_VERSION matches tag $TAG_VERSION"
       - name: Download checked VSIX
         uses: actions/download-artifact@v4
         with:
@@ -479,7 +513,8 @@ jobs:
           PRE_RELEASE: ${{ github.event.release.prerelease && '--pre-release' || '' }}
 
   release-openvsx-marketplace:
-    needs: build
+    needs: [build, verify-release]
+    environment: marketplace-release
     runs-on: ubuntu-latest
     if: success() && github.event_name == 'release' && startsWith(github.ref, 'refs/tags/')
     permissions:
@@ -502,19 +537,12 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: "npm"
+      # Approval can take days: publish only if the tag has not moved since.
+      - name: Check that the tag still points at this commit
+        run: .github/scripts/release-gate.sh tag "$GITHUB_REF_NAME"
       # Only the publish CLIs at their lockfile versions; nothing is built here.
       - name: Install vsce and ovsx
         run: npm ci --ignore-scripts
-      - name: Verify package.json version matches release tag
-        run: |
-          PKG_VERSION=$(node -p "require('./package.json').version")
-          TAG_VERSION="${GITHUB_REF_NAME}"
-          if [ "$PKG_VERSION" != "$TAG_VERSION" ]; then
-            echo "::error::package.json version ($PKG_VERSION) does not match release tag ($TAG_VERSION). Bump package.json before tagging — ovsx publishes the version from package.json, not the tag."
-            exit 1
-          fi
-          echo "package.json version $PKG_VERSION matches tag $TAG_VERSION"
       - name: Download checked VSIX
         uses: actions/download-artifact@v4
         with:

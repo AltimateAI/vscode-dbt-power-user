@@ -242,7 +242,8 @@ npm run panel:webviews  # Build React components
 
 **Automated Release**:
 
-- Git tag triggers release pipeline
+- Creating a GitHub release from `master` triggers the pipeline
+- Publishing waits until someone else approves it (see `CONTRIBUTING.md`, "Releasing")
 - Pre-release and stable channel support
 - Slack notifications for release status
 - VSIX package generation
