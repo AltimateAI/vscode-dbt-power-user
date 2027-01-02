@@ -1356,6 +1356,7 @@
     ]
   },
   "scripts": {
+    "audit:mcp": "npx --yes agent-config-guard@0.1.2 scan .mcp.json --fail-on warning",
     "postinstall": "node postInstall.js",
     "prepare": "husky",
     "vscode:prepublish": "npm run panel:webviews && rsbuild build && node prepareBuild.js",
